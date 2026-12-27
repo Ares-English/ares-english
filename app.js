@@ -102,6 +102,7 @@
     tutorStyleSelect: document.getElementById('tutorStyleSelect'),
     accentSelect: document.getElementById('accentSelect'),
     voiceSelect: document.getElementById('voiceSelect'),
+    btnPreviewVoice: document.getElementById('btnPreviewVoice'),
     speechRateSelect: document.getElementById('speechRateSelect'),
     autoSpeakToggle: document.getElementById('autoSpeakToggle'),
     hfSecondsSelect: document.getElementById('hfSecondsSelect'),
@@ -1697,10 +1698,12 @@ Return STRICT JSON only (no markdown fences):
   el.btnHandsFree.addEventListener('click', toggleHandsFree);
   el.btnStopHandsFree.addEventListener('click', stopHandsFree);
   el.accentSelect.addEventListener('change', populateVoiceOptions);
-  el.btnTestVoice.addEventListener('click', () => {
+  const previewCurrentVoice = () => {
+    const tutorName = (el.tutorNameInput.value || state.tutorName || 'Ares').trim();
+    const sample = `Hello! I am ${tutorName}, your English teacher. How was your day today? Let us practice a little together, no rush at all!`;
     playSoftBeep();
     speakText(
-      'Hello! Can you hear me clearly? Let us practice together!',
+      sample,
       Number(el.speechRateSelect.value) || 0.88,
       null,
       {
@@ -1708,7 +1711,9 @@ Return STRICT JSON only (no markdown fences):
         voiceName: el.voiceSelect.value || ''
       }
     );
-  });
+  };
+  if (el.btnPreviewVoice) el.btnPreviewVoice.addEventListener('click', previewCurrentVoice);
+  el.btnTestVoice.addEventListener('click', previewCurrentVoice);
   el.btnCancelRec.addEventListener('click', () => stopChatRecording(true));
   el.btnStopSendRec.addEventListener('click', () => stopChatRecording(false));
 
