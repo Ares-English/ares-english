@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=15" />
+  <link rel="stylesheet" href="./styles.css?v=16" />
 </head>
 <body>
   <div class="app-shell">
@@ -249,11 +249,11 @@
           <input type="checkbox" id="autoSpeakToggle" checked />
         </label>
 
-        <label class="field-label" for="hfSecondsSelect">免手控模式下，每輪自動聽你說幾秒</label>
+        <label class="field-label" for="hfSecondsSelect">免手控模式下，講完停頓多久才自動送出</label>
         <select id="hfSecondsSelect" class="text-field">
-          <option value="6">6 秒（短句快節奏）</option>
-          <option value="8">8 秒（推薦・自然思考時間）</option>
-          <option value="12">12 秒（慢慢想句子）</option>
+          <option value="6">停頓 2.2 秒（短句快節奏）</option>
+          <option value="8">停頓 3.0 秒（推薦・卡詞不搶話）</option>
+          <option value="12">停頓 4.0 秒（慢慢想句子）</option>
         </select>
 
         <button class="secondary-btn full-width" id="btnTestVoice" type="button" style="margin-top:10px;">🔊 測試手機發音（沒聲音請關側邊靜音鍵）</button>
@@ -276,7 +276,7 @@
         <div class="setting-title">📱 iPhone 安裝成隨身 App 小提示</div>
         <p class="setting-desc">
           將此網頁部署到免費 HTTPS 空間（如 GitHub Pages 或 Cloudflare Pages）後，用 <strong>iPhone Safari</strong> 打開 → 點下方「分享」→「<strong>加入主畫面</strong>」，就能全螢幕開啟、離線不掉進度！<br/>
-          <span style="opacity:0.75;">目前版本：<strong>v15（一鍵預存離線真人聲・智慧進階權重）</strong></span>
+          <span style="opacity:0.75;">目前版本：<strong>v16（智慧停頓偵測・逐字聽寫不亂改）</strong></span>
         </p>
       </div>
 
@@ -304,7 +304,7 @@
     </div>
   </div>
 
-  <script src="./scenarios.js?v=15"></script>
-  <script src="./app.js?v=15"></script>
+  <script src="./scenarios.js?v=16"></script>
+  <script src="./app.js?v=16"></script>
 </body>
 </html>

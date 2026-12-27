@@ -1273,6 +1273,25 @@
     bubble.appendChild(simpleBox);
     bubble.appendChild(zhBox);
 
+    // Optional gentle phrasing suggestion when the learner's verbatim transcript had a clear mistake
+    if (msg.betterSay && String(msg.betterSay).trim()) {
+      const bCard = document.createElement('div');
+      bCard.className = 'pronounce-card';
+      bCard.style.background = '#f0faf6';
+      bCard.style.borderColor = '#b9e4d3';
+      bCard.innerHTML = `
+        <div class="pronounce-top">
+          <span>✨ 剛剛也可以這樣說</span>
+          <button class="p-btn" data-b="listen" type="button" style="padding:3px 9px;">🔊 聽</button>
+        </div>
+        <div style="font-weight:600;color:#145344;">${escapeHtml(msg.betterSay)}</div>
+      `;
+      bCard.querySelector('[data-b="listen"]').addEventListener('click', () => {
+        speakText(msg.betterSay, 0.84);
+      });
+      bubble.appendChild(bCard);
+    }
+
     // Optional gentle pronunciation coaching card (at most 1 key word)
     if (msg.pronounce && msg.pronounce.word) {
       const pCard = document.createElement('div');
@@ -1519,11 +1538,13 @@ Rules:
 5. "focusWords" lists 0-2 useful words/phrases from your reply, as objects: {word, simple, zh, tip}.
 6. "pronounce" is OPTIONAL: only when audio was sent OR a key word in this reply is tricky for Taiwanese learners. Give at most ONE word with a gentle plain-Chinese mouth/tongue tip (NO IPA or KK phonetics!).
 7. "chips" provides 3 short natural reply suggestions the learner can tap.
-8. If audio is provided, set "transcript" to what the learner said (keeping imperfect English/mixed Chinese honestly).
+8. CRITICAL AUDIO TRANSCRIPTION RULE: When audio is provided, "transcript" MUST be a STRICT, HONEST, VERBATIM transcription of what the learner ACTUALLY spoke word-for-word. Keep ALL grammar mistakes, wrong verb tenses, missing words, wrong prepositions, filler words (um/uh), and mixed Chinese EXACTLY as spoken. NEVER silently auto-correct, rewrite, or guess a cleaner sentence you think they meant! If a part is genuinely unclear, write "[聽不清楚]" instead of inventing words.
+9. "betterSay" is OPTIONAL: only when the learner's verbatim sentence had a clear grammar/word-choice error, put one short natural way to say it (otherwise leave it as "").
 
 Return STRICT JSON only (no markdown fences):
 {
   "transcript": "",
+  "betterSay": "",
   "reply": "...",
   "simpleExplain": "...",
   "zhHint": "...",
@@ -1568,7 +1589,7 @@ Return STRICT JSON only (no markdown fences):
         }
       });
       userParts.push({
-        text: 'Please listen to this learner audio carefully. Respond naturally in character, transcribe honestly in "transcript", and optionally give ONE gentle pronunciation tip in plain Traditional Chinese.'
+        text: 'Listen to this learner audio carefully. In "transcript", transcribe VERBATIM what they ACTUALLY said (keep mistakes and mixed Chinese; DO NOT auto-correct or invent words; use [聽不清楚] if unclear). If there was a clear mistake, put a gentle natural alternative in "betterSay". Then respond warmly in "reply".'
       });
     } else {
       userParts.push({ text: text || '' });
@@ -1580,8 +1601,8 @@ Return STRICT JSON only (no markdown fences):
       },
       contents: [...recent, { role: 'user', parts: userParts }],
       generationConfig: {
-        temperature: 0.7,
-        maxOutputTokens: 450,
+        temperature: audioBase64 ? 0.3 : 0.7,
+        maxOutputTokens: 480,
         responseMimeType: 'application/json'
       }
     };
@@ -1666,7 +1687,7 @@ Return STRICT JSON only (no markdown fences):
     // Update audio transcript if Gemini returned one
     if (viaAudio && result.transcript) {
       userMsg.text = result.transcript;
-      userMsg.sourceNote = 'AI 聽懂你的語音';
+      userMsg.sourceNote = '逐字聽寫（保留原句）';
       renderAllMessages();
     } else if (viaAudio && result.source === 'offline') {
       userMsg.text = '（語音錄製完成・離線中）';
@@ -1686,6 +1707,7 @@ Return STRICT JSON only (no markdown fences):
       reply: result.reply || 'Tell me a little more!',
       simpleExplain: result.simpleExplain || result.reply || '',
       zhHint: result.zhHint || '',
+      betterSay: (result.betterSay && String(result.betterSay).trim()) || '',
       focusWords: Array.isArray(result.focusWords) ? result.focusWords : [],
       pronounce: result.pronounce && result.pronounce.word ? result.pronounce : null,
       source: result.source || 'offline',
@@ -1748,6 +1770,29 @@ Return STRICT JSON only (no markdown fences):
     });
   }
 
+  function getHandsFreeSilenceSec() {
+    const val = Number(state.hfSeconds) || 8;
+    if (val <= 6) return 2.2;
+    if (val >= 12) return 4.0;
+    return 3.0;
+  }
+
+  let vadTimer = null;
+  let vadSource = null;
+  let vadAnalyser = null;
+
+  function cleanupVad() {
+    if (vadTimer) {
+      clearInterval(vadTimer);
+      vadTimer = null;
+    }
+    if (vadSource) {
+      try { vadSource.disconnect(); } catch (_) {}
+      vadSource = null;
+    }
+    vadAnalyser = null;
+  }
+
   async function startChatRecording(autoStopForHandsFree) {
     if (isBusy) return;
 
@@ -1773,23 +1818,57 @@ Return STRICT JSON only (no markdown fences):
       audioChunks = [];
       recordCanceled = false;
       recordSeconds = 0;
-      const limitSec = autoStopForHandsFree ? (Number(state.hfSeconds) || 8) : 30;
+
+      const silenceLimitMs = getHandsFreeSilenceSec() * 1000;
+      const noSpeechWaitMs = 16000; // Wait calmly if learner hasn't started speaking yet
+      const maxCapSec = autoStopForHandsFree ? 45 : 60;
+      const startedAt = Date.now();
+      let hasSpoken = false;
+      let lastSpeechAt = startedAt;
+      let skippedEmpty = false;
+
+      // Setup lightweight Voice Activity Detection (VAD) for natural pause handling
+      let usingVad = false;
+      if (autoStopForHandsFree) {
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (Ctx) {
+            if (!audioCtx) audioCtx = new Ctx();
+            if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+            vadSource = audioCtx.createMediaStreamSource(stream);
+            vadAnalyser = audioCtx.createAnalyser();
+            vadAnalyser.fftSize = 512;
+            vadSource.connect(vadAnalyser);
+            usingVad = true;
+          }
+        } catch (_) {
+          cleanupVad();
+          usingVad = false;
+        }
+      }
 
       mediaRecorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) audioChunks.push(e.data);
       };
 
       mediaRecorder.onstop = async () => {
+        cleanupVad();
         stream.getTracks().forEach((t) => t.stop());
         clearInterval(recordTimer);
         el.recordingBar.classList.add('hidden');
         el.inputRow.classList.remove('hidden');
 
-        if (recordCanceled || audioChunks.length === 0) return;
+        if (recordCanceled || skippedEmpty || audioChunks.length === 0) {
+          if (skippedEmpty && handsFreeActive && !isBusy) {
+            setHandsFreeStatus('沒聽到聲音，先暫停免手控（想練再點 🎧）');
+            stopHandsFree();
+          }
+          return;
+        }
         const actualMime = mediaRecorder.mimeType || mime || 'audio/mp4';
         const blob = new Blob(audioChunks, { type: actualMime });
         const base64 = await blobToBase64(blob);
-        if (handsFreeActive) setHandsFreeStatus('🤔 外師正在聽懂你的英文…');
+        if (handsFreeActive) setHandsFreeStatus('🤔 外師正在逐字聽懂你的英文…');
         handleTurn({ audioBase64: base64, audioMime: actualMime, viaAudio: true });
       };
 
@@ -1797,26 +1876,75 @@ Return STRICT JSON only (no markdown fences):
       el.inputRow.classList.add('hidden');
       el.recordingBar.classList.remove('hidden');
       el.recLabel.textContent = autoStopForHandsFree
-        ? `🎙️ 自動聽你說（剩 ${limitSec} 秒）`
+        ? '🎙️ 等你開口慢慢說…'
         : '正在聽你說英文… 0:00';
-      if (autoStopForHandsFree) setHandsFreeStatus(`🎙️ 說英文中…剩 ${limitSec} 秒自動送出`);
+      if (autoStopForHandsFree) setHandsFreeStatus('🎙️ 等你開口慢慢說（講完停頓會自動送出）');
+
+      if (autoStopForHandsFree && usingVad && vadAnalyser) {
+        const dataArr = new Uint8Array(vadAnalyser.fftSize);
+        const SPEECH_RMS_THRESHOLD = 0.022;
+        let activeFrames = 0;
+
+        vadTimer = setInterval(() => {
+          if (!mediaRecorder || mediaRecorder.state !== 'recording') return;
+          vadAnalyser.getByteTimeDomainData(dataArr);
+          let sumSq = 0;
+          for (let i = 0; i < dataArr.length; i++) {
+            const norm = (dataArr[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / dataArr.length);
+          const now = Date.now();
+
+          if (rms >= SPEECH_RMS_THRESHOLD) {
+            activeFrames += 1;
+            if (activeFrames >= 2) {
+              hasSpoken = true;
+              lastSpeechAt = now;
+              el.recLabel.textContent = '🎙️ 聽到囉，慢慢講完沒關係…';
+              setHandsFreeStatus('🎙️ 聽到囉，慢慢講完沒關係…');
+            }
+          } else {
+            activeFrames = 0;
+            if (hasSpoken) {
+              const silentMs = now - lastSpeechAt;
+              const leftSec = Math.max(0, (silenceLimitMs - silentMs) / 1000).toFixed(1);
+              if (silentMs >= 600) {
+                el.recLabel.textContent = `⏸️ 思考中…再安靜 ${leftSec} 秒送出`;
+                setHandsFreeStatus(`⏸️ 思考中…（再安靜 ${leftSec} 秒送出，繼續講就會取消）`);
+              }
+              if (silentMs >= silenceLimitMs) {
+                stopChatRecording(false);
+              }
+            } else if (now - startedAt >= noSpeechWaitMs) {
+              skippedEmpty = true;
+              stopChatRecording(true);
+            }
+          }
+        }, 100);
+      }
 
       recordTimer = setInterval(() => {
         recordSeconds += 1;
-        if (autoStopForHandsFree) {
-          const left = Math.max(0, limitSec - recordSeconds);
-          el.recLabel.textContent = `🎙️ 自動聽你說（剩 ${left} 秒）`;
-          setHandsFreeStatus(`🎙️ 說英文中…剩 ${left} 秒自動送出`);
-        } else {
+        if (!autoStopForHandsFree) {
           const m = Math.floor(recordSeconds / 60);
           const s = String(recordSeconds % 60).padStart(2, '0');
           el.recLabel.textContent = `正在聽你說英文… ${m}:${s}`;
+        } else if (!usingVad) {
+          const left = Math.max(0, (Number(state.hfSeconds) || 8) + 6 - recordSeconds);
+          el.recLabel.textContent = `🎙️ 自動聽你說（剩 ${left} 秒）`;
+          setHandsFreeStatus(`🎙️ 說英文中…剩 ${left} 秒自動送出`);
+          if (left <= 0) {
+            stopChatRecording(false);
+            return;
+          }
         }
-        if (recordSeconds >= limitSec) {
+        if (recordSeconds >= maxCapSec) {
           stopChatRecording(false);
         }
       }, 1000);
     } catch (e) {
+      cleanupVad();
       showToast('無法開啟麥克風，請允許 Safari 麥克風權限');
       if (handsFreeActive) stopHandsFree();
     }
@@ -1824,6 +1952,7 @@ Return STRICT JSON only (no markdown fences):
 
   function stopChatRecording(cancel) {
     recordCanceled = Boolean(cancel);
+    cleanupVad();
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       mediaRecorder.stop();
     } else {
