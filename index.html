@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=17" />
+  <link rel="stylesheet" href="./styles.css?v=18" />
 </head>
 <body>
   <div class="app-shell">
@@ -267,7 +267,6 @@
           <button class="secondary-btn" id="btnManualSave" type="button">立即存檔</button>
           <button class="secondary-btn" id="btnExportSave" type="button">匯出備份</button>
           <button class="secondary-btn" id="btnImportSave" type="button">匯入還原</button>
-          <button class="danger-btn" id="btnResetSave" type="button">重置紀錄</button>
         </div>
         <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" />
       </div>
@@ -276,7 +275,7 @@
         <div class="setting-title">📱 iPhone 安裝成隨身 App 小提示</div>
         <p class="setting-desc">
           將此網頁部署到免費 HTTPS 空間（如 GitHub Pages 或 Cloudflare Pages）後，用 <strong>iPhone Safari</strong> 打開 → 點下方「分享」→「<strong>加入主畫面</strong>」，就能全螢幕開啟、離線不掉進度！<br/>
-          <span style="opacity:0.75;">目前版本：<strong>v17（換新回合自動清舊對話）</strong></span>
+          <span style="opacity:0.75;">目前版本：<strong>v18（移除重置紀錄按鈕防誤刪）</strong></span>
         </p>
       </div>
 
@@ -304,7 +303,7 @@
     </div>
   </div>
 
-  <script src="./scenarios.js?v=17"></script>
-  <script src="./app.js?v=17"></script>
+  <script src="./scenarios.js?v=18"></script>
+  <script src="./app.js?v=18"></script>
 </body>
 </html>

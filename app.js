@@ -2488,17 +2488,6 @@ Return STRICT JSON only (no markdown fences):
     handleImportFile(e.target.files?.[0]);
     e.target.value = '';
   });
-  el.btnResetSave.addEventListener('click', () => {
-    if (!confirm('確定要清除所有對話與單字紀錄嗎？（建議先匯出備份）')) return;
-    localStorage.removeItem(SAVE_KEY);
-    state = cloneDefault();
-    evaluateBaselineMode();
-    updateHeaderUI();
-    el.chatArea.innerHTML = '';
-    startScenario('daily_chat', true);
-    closeAllSheets();
-    showToast('已重置紀錄');
-  });
 
   el.btnCloseMirror.addEventListener('click', closeMirrorModal);
   el.btnMirrorPlayModel.addEventListener('click', () => {
