@@ -106,6 +106,8 @@
     aiTtsToggle: document.getElementById('aiTtsToggle'),
     aiVoiceSelect: document.getElementById('aiVoiceSelect'),
     btnPreviewAiVoice: document.getElementById('btnPreviewAiVoice'),
+    ttsCacheInfoLine: document.getElementById('ttsCacheInfoLine'),
+    btnClearTtsCache: document.getElementById('btnClearTtsCache'),
     voiceSelect: document.getElementById('voiceSelect'),
     btnPreviewVoice: document.getElementById('btnPreviewVoice'),
     speechRateSelect: document.getElementById('speechRateSelect'),
@@ -451,12 +453,163 @@
     } catch (_) {}
   }
 
-  // --- AI Natural TTS (Gemini 3.8 Flash-Lite TTS) + Device Fallback ---
+  // --- AI Natural TTS (Gemini 3.8 Flash-Lite TTS) + IndexedDB Offline Cache + Device Fallback ---
   const AI_TTS_CACHE_MAX = 40;
+  const AI_TTS_IDB_NAME = 'ares_english_tts_db_v1';
+  const AI_TTS_IDB_STORE = 'clips';
+  const AI_TTS_IDB_MAX = 200;
   const aiTtsCache = new Map(); // cacheKey -> objectURL (audio/wav)
   const aiTtsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
   let activeAiAudio = null;
   let aiSpeakSeq = 0;
+  let ttsDbPromise = null;
+
+  function openTtsDb() {
+    if (!('indexedDB' in window)) return Promise.resolve(null);
+    if (ttsDbPromise) return ttsDbPromise;
+    ttsDbPromise = new Promise((resolve) => {
+      try {
+        const req = window.indexedDB.open(AI_TTS_IDB_NAME, 1);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(AI_TTS_IDB_STORE)) {
+            db.createObjectStore(AI_TTS_IDB_STORE, { keyPath: 'key' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    return ttsDbPromise;
+  }
+
+  function rememberMemoryUrl(cacheKey, url) {
+    if (aiTtsCache.has(cacheKey)) {
+      aiTtsCache.delete(cacheKey);
+    } else if (aiTtsCache.size >= AI_TTS_CACHE_MAX) {
+      const oldestKey = aiTtsCache.keys().next().value;
+      const oldUrl = aiTtsCache.get(oldestKey);
+      aiTtsCache.delete(oldestKey);
+      try { URL.revokeObjectURL(oldUrl); } catch (_) {}
+    }
+    aiTtsCache.set(cacheKey, url);
+  }
+
+  async function idbGetTtsClip(key) {
+    const db = await openTtsDb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(AI_TTS_IDB_STORE, 'readonly');
+        const store = tx.objectStore(AI_TTS_IDB_STORE);
+        const req = store.get(key);
+        req.onsuccess = () => {
+          const rec = req.result;
+          if (!rec || !rec.buffer) {
+            resolve(null);
+            return;
+          }
+          // Touch lastUsedAt asynchronously for LRU
+          try {
+            const txW = db.transaction(AI_TTS_IDB_STORE, 'readwrite');
+            txW.objectStore(AI_TTS_IDB_STORE).put({ ...rec, lastUsedAt: Date.now() });
+          } catch (_) {}
+          resolve(rec);
+        };
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbPutTtsClip(key, arrayBuffer, mime) {
+    const db = await openTtsDb();
+    if (!db) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(AI_TTS_IDB_STORE, 'readwrite');
+        const store = tx.objectStore(AI_TTS_IDB_STORE);
+        store.put({
+          key,
+          buffer: arrayBuffer,
+          mime: mime || 'audio/wav',
+          lastUsedAt: Date.now()
+        });
+        // Prune oldest beyond AI_TTS_IDB_MAX
+        const allReq = store.getAll();
+        allReq.onsuccess = () => {
+          const rows = allReq.result || [];
+          if (rows.length > AI_TTS_IDB_MAX) {
+            rows.sort((a, b) => (a.lastUsedAt || 0) - (b.lastUsedAt || 0));
+            const toDelete = rows.length - AI_TTS_IDB_MAX;
+            for (let i = 0; i < toDelete; i++) {
+              store.delete(rows[i].key);
+            }
+          }
+        };
+        tx.oncomplete = () => {
+          refreshTtsCacheInfo();
+          resolve();
+        };
+        tx.onerror = () => resolve();
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  async function idbCountTtsClips() {
+    const db = await openTtsDb();
+    if (!db) return 0;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(AI_TTS_IDB_STORE, 'readonly');
+        const req = tx.objectStore(AI_TTS_IDB_STORE).count();
+        req.onsuccess = () => resolve(Number(req.result) || 0);
+        req.onerror = () => resolve(0);
+      } catch (_) {
+        resolve(0);
+      }
+    });
+  }
+
+  async function idbClearTtsClips() {
+    const db = await openTtsDb();
+    for (const url of aiTtsCache.values()) {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
+    aiTtsCache.clear();
+    if (!db) {
+      refreshTtsCacheInfo();
+      return;
+    }
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(AI_TTS_IDB_STORE, 'readwrite');
+        tx.objectStore(AI_TTS_IDB_STORE).clear();
+        tx.oncomplete = () => {
+          refreshTtsCacheInfo();
+          resolve();
+        };
+        tx.onerror = () => resolve();
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  async function refreshTtsCacheInfo() {
+    if (!el.ttsCacheInfoLine) return;
+    const count = await idbCountTtsClips();
+    el.ttsCacheInfoLine.textContent = `📦 已存進手機的 AI 離線語音：${count} / ${AI_TTS_IDB_MAX} 句`;
+  }
+
+  function makeTtsCacheKey(text, voiceName, accent, rate) {
+    return `${voiceName || 'Sulafat'}|${accent || 'en-US'}|${rate <= 0.75 ? 'slow' : 'norm'}|${text}`;
+  }
 
   function stopAiAudio() {
     if (activeAiAudio) {
@@ -484,25 +637,42 @@
     return `${accentHint}, ${paceHint}, gentle and encouraging`;
   }
 
-  function base64ToBlobUrl(b64, mimeType) {
+  function base64ToBytes(b64) {
     const binary = atob(b64);
     const len = binary.length;
     const bytes = new Uint8Array(len);
     for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
-    const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+    return bytes;
+  }
+
+  function bytesToBlobUrl(bytesOrBuffer, mimeType) {
+    const blob = new Blob([bytesOrBuffer], { type: mimeType || 'audio/wav' });
     return URL.createObjectURL(blob);
   }
 
-  async function synthesizeGeminiTts(text, voiceName, accent, rate) {
-    const style = buildTtsStyle(accent, rate);
-    const cacheKey = `${voiceName}|${accent}|${rate <= 0.75 ? 'slow' : 'norm'}|${text}`;
+  async function getCachedTtsUrl(cacheKey) {
     if (aiTtsCache.has(cacheKey)) {
       return aiTtsCache.get(cacheKey);
     }
+    const rec = await idbGetTtsClip(cacheKey);
+    if (rec && rec.buffer) {
+      const url = bytesToBlobUrl(rec.buffer, rec.mime || 'audio/wav');
+      rememberMemoryUrl(cacheKey, url);
+      return url;
+    }
+    return null;
+  }
+
+  async function synthesizeGeminiTts(text, voiceName, accent, rate) {
+    const cacheKey = makeTtsCacheKey(text, voiceName, accent, rate);
+    const cachedUrl = await getCachedTtsUrl(cacheKey);
+    if (cachedUrl) return cachedUrl;
 
     const key = (state.apiKey || '').trim();
     if (!key) throw new Error('no_api_key');
+    if (navigator.onLine === false) throw new Error('offline');
 
+    const style = buildTtsStyle(accent, rate);
     const payload = {
       input: [{
         type: 'user_input',
@@ -562,14 +732,11 @@
           lastErr = new Error('empty_audio');
           break;
         }
-        const url = base64ToBlobUrl(audioB64, audioMime);
-        if (aiTtsCache.size >= AI_TTS_CACHE_MAX) {
-          const oldestKey = aiTtsCache.keys().next().value;
-          const oldUrl = aiTtsCache.get(oldestKey);
-          aiTtsCache.delete(oldestKey);
-          try { URL.revokeObjectURL(oldUrl); } catch (_) {}
-        }
-        aiTtsCache.set(cacheKey, url);
+        const bytes = base64ToBytes(audioB64);
+        const url = bytesToBlobUrl(bytes, audioMime);
+        rememberMemoryUrl(cacheKey, url);
+        // Save permanently to IndexedDB so offline playback keeps the real AI voice!
+        idbPutTtsClip(cacheKey, bytes.buffer.slice(0), audioMime);
         return url;
       } catch (err) {
         clearTimeout(timer);
@@ -637,6 +804,34 @@
     }
   }
 
+  function playAiBlobUrl(blobUrl, targetRate, mySeq, text, rateOverride, onDone, opts) {
+    if (mySeq !== aiSpeakSeq) return;
+    if (!activeAiAudio) activeAiAudio = new Audio();
+    activeAiAudio.src = blobUrl;
+    activeAiAudio.playbackRate = targetRate <= 0.75 ? 0.88 : 1.0;
+
+    let finished = false;
+    const finishOnce = () => {
+      if (finished) return;
+      finished = true;
+      if (typeof onDone === 'function') onDone();
+    };
+
+    activeAiAudio.onended = finishOnce;
+    activeAiAudio.onerror = () => {
+      if (mySeq !== aiSpeakSeq) return;
+      speakWithDeviceTts(text, rateOverride, onDone, opts);
+    };
+
+    const p = activeAiAudio.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        if (mySeq !== aiSpeakSeq) return;
+        speakWithDeviceTts(text, rateOverride, onDone, opts);
+      });
+    }
+  }
+
   function speakText(text, rateOverride, onDone, opts) {
     if (!text) {
       if (typeof onDone === 'function') onDone();
@@ -651,12 +846,9 @@
 
     const forceDevice = Boolean(opts && opts.forceDevice);
     const forceAi = Boolean(opts && opts.forceAi);
-    const canUseAi = !forceDevice &&
-      (forceAi || state.aiTtsEnabled !== false) &&
-      Boolean((state.apiKey || '').trim()) &&
-      navigator.onLine !== false;
+    const wantAi = !forceDevice && (forceAi || state.aiTtsEnabled !== false);
 
-    if (!canUseAi) {
+    if (!wantAi) {
       speakWithDeviceTts(text, rateOverride, onDone, opts);
       return;
     }
@@ -664,36 +856,35 @@
     const accent = (opts && opts.accent) || state.accent || 'en-US';
     const aiVoiceName = (opts && opts.aiVoiceName) || state.aiVoiceName || 'Sulafat';
     const targetRate = rateOverride || Number(state.speechRate) || 0.88;
+    const cacheKey = makeTtsCacheKey(text, aiVoiceName, accent, targetRate);
 
-    synthesizeGeminiTts(text, aiVoiceName, accent, targetRate)
-      .then((blobUrl) => {
+    // 1. Instant hit from memory cache (works offline too!)
+    if (aiTtsCache.has(cacheKey)) {
+      playAiBlobUrl(aiTtsCache.get(cacheKey), targetRate, mySeq, text, rateOverride, onDone, opts);
+      return;
+    }
+
+    // 2. Check permanent IndexedDB cache first (works even after app restart / airplane mode!)
+    getCachedTtsUrl(cacheKey)
+      .then((cachedUrl) => {
         if (mySeq !== aiSpeakSeq) return;
-        if (!activeAiAudio) activeAiAudio = new Audio();
-        activeAiAudio.src = blobUrl;
-        activeAiAudio.playbackRate = targetRate <= 0.75 ? 0.88 : 1.0;
-
-        let finished = false;
-        const finishOnce = () => {
-          if (finished) return;
-          finished = true;
-          if (typeof onDone === 'function') onDone();
-        };
-
-        activeAiAudio.onended = finishOnce;
-        activeAiAudio.onerror = () => {
-          if (mySeq !== aiSpeakSeq) return;
-          speakWithDeviceTts(text, rateOverride, onDone, opts);
-        };
-
-        const p = activeAiAudio.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch(() => {
-            if (mySeq !== aiSpeakSeq) return;
-            speakWithDeviceTts(text, rateOverride, onDone, opts);
-          });
+        if (cachedUrl) {
+          playAiBlobUrl(cachedUrl, targetRate, mySeq, text, rateOverride, onDone, opts);
+          return;
         }
+        // 3. Not cached yet: synthesize online if possible
+        const hasKey = Boolean((state.apiKey || '').trim());
+        const isOnline = navigator.onLine !== false;
+        if (!hasKey || !isOnline) {
+          speakWithDeviceTts(text, rateOverride, onDone, opts);
+          return;
+        }
+        return synthesizeGeminiTts(text, aiVoiceName, accent, targetRate)
+          .then((blobUrl) => {
+            playAiBlobUrl(blobUrl, targetRate, mySeq, text, rateOverride, onDone, opts);
+          });
       })
-      .catch((err) => {
+      .catch(() => {
         if (mySeq !== aiSpeakSeq) return;
         if (forceAi) {
           showToast('AI 語音暫時連不上，先用手機備援聲音試聽', 2800);
@@ -1769,6 +1960,7 @@ Return STRICT JSON only (no markdown fences):
       ? '已儲存金鑰 — 有網路自動使用 AI 外師，斷網自動守護。'
       : '尚未設定金鑰 — 目前以離線情境引擎守護學習。';
     updateSaveTimeLabel();
+    refreshTtsCacheInfo();
   }
 
   async function discoverFlashModel(key) {
@@ -2001,6 +2193,13 @@ Return STRICT JSON only (no markdown fences):
     );
   };
   if (el.btnPreviewAiVoice) el.btnPreviewAiVoice.addEventListener('click', previewAiVoice);
+  if (el.btnClearTtsCache) {
+    el.btnClearTtsCache.addEventListener('click', async () => {
+      if (!confirm('確定要清除存在手機裡的 AI 離線語音快取嗎？（不會刪除你的對話紀錄與單字花園）')) return;
+      await idbClearTtsClips();
+      showToast('✅ 已清除 AI 離線語音快取');
+    });
+  }
   if (el.btnPreviewVoice) el.btnPreviewVoice.addEventListener('click', previewDeviceVoice);
   el.btnTestVoice.addEventListener('click', () => {
     if (el.aiTtsToggle && el.aiTtsToggle.checked && (state.apiKey || '').trim() && navigator.onLine !== false) {
