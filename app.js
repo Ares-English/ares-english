@@ -9,7 +9,7 @@
   const DEFAULT_SAVE = {
     version: 1,
     apiKey: '',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     tutorName: 'Ares',
     tutorStyle: 'warm',
     speechRate: 0.88,
@@ -149,6 +149,9 @@
         }
       }
     });
+    if (base.model === 'gemini-2.5-flash' || base.model === 'gemini-2.0-flash') {
+      base.model = 'gemini-3.5-flash-lite';
+    }
     return base;
   }
 
@@ -902,7 +905,7 @@ Return STRICT JSON only (no markdown fences):
 
   async function callGeminiTutor({ text, audioBase64, audioMime }) {
     const apiKey = (state.apiKey || '').trim();
-    const model = state.model || 'gemini-2.5-flash';
+    const model = state.model || 'gemini-3.5-flash-lite';
     if (!apiKey || !navigator.onLine) {
       throw new Error('offline');
     }
@@ -1325,7 +1328,7 @@ Return STRICT JSON only (no markdown fences):
 
   function hydrateSettingsSheet() {
     el.apiKeyInput.value = state.apiKey || '';
-    el.modelSelect.value = state.model || 'gemini-2.5-flash';
+    el.modelSelect.value = state.model || 'gemini-3.5-flash-lite';
     el.tutorNameInput.value = state.tutorName || 'Ares';
     el.tutorStyleSelect.value = state.tutorStyle || 'warm';
     el.speechRateSelect.value = String(state.speechRate || 0.88);
@@ -1337,14 +1340,39 @@ Return STRICT JSON only (no markdown fences):
     updateSaveTimeLabel();
   }
 
-  async function testGeminiConnection() {
-    const key = el.apiKeyInput.value.trim();
-    const model = el.modelSelect.value;
-    if (!key) {
-      el.apiStatusLine.textContent = '請先貼上 Gemini API Key 再測試。';
-      return;
+  async function discoverFlashModel(key) {
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': key }
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const models = (data.models || []).filter((m) =>
+        (m.supportedGenerationMethods || []).includes('generateContent') &&
+        /flash/i.test(m.name || '') &&
+        !/image|tts|audio-only|embedding|veo/i.test(m.name || '')
+      );
+      if (!models.length) return null;
+      // Prefer newest flash-lite or flash model
+      models.sort((a, b) => (b.name || '').localeCompare(a.name || ''));
+      return models[0].name.replace(/^models\//, '');
+    } catch (_) {
+      return null;
     }
-    el.apiStatusLine.textContent = '測試連線中…';
+  }
+
+  function ensureModelOption(modelId) {
+    const exists = Array.from(el.modelSelect.options).some((o) => o.value === modelId);
+    if (!exists) {
+      const opt = document.createElement('option');
+      opt.value = modelId;
+      opt.textContent = `${modelId}（自動偵測可用）`;
+      el.modelSelect.insertBefore(opt, el.modelSelect.firstChild);
+    }
+    el.modelSelect.value = modelId;
+  }
+
+  async function tryGeneratePing(key, model) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
@@ -1361,6 +1389,40 @@ Return STRICT JSON only (no markdown fences):
         }
       );
       clearTimeout(timer);
+      return res;
+    } catch (e) {
+      clearTimeout(timer);
+      throw e;
+    }
+  }
+
+  async function testGeminiConnection() {
+    const key = el.apiKeyInput.value.trim();
+    let model = el.modelSelect.value;
+    if (!key) {
+      el.apiStatusLine.textContent = '請先貼上 Gemini API Key 再測試。';
+      return;
+    }
+    el.apiStatusLine.textContent = '測試連線中…';
+    try {
+      let res = await tryGeneratePing(key, model);
+      if (res.status === 404) {
+        el.apiStatusLine.textContent = `模型 ${model} 已停用，正在自動尋找最新可用模型…`;
+        const autoModel = await discoverFlashModel(key);
+        if (autoModel && autoModel !== model) {
+          model = autoModel;
+          ensureModelOption(model);
+          res = await tryGeneratePing(key, model);
+          if (res.ok) {
+            state.model = model;
+            state.apiKey = key;
+            persistSave(false);
+            evaluateBaselineMode();
+            el.apiStatusLine.textContent = `✅ 連線成功！已自動切換並儲存為 ${model}`;
+            return;
+          }
+        }
+      }
       if (!res.ok) {
         let detail = '';
         try {
@@ -1371,9 +1433,12 @@ Return STRICT JSON only (no markdown fences):
         el.apiStatusLine.textContent = `⚠️ 連線失敗（HTTP ${res.status}${shortDetail}）`;
         return;
       }
-      el.apiStatusLine.textContent = '✅ 連線成功！記得按下方「儲存設定」。';
+      state.model = model;
+      state.apiKey = key;
+      persistSave(false);
+      evaluateBaselineMode();
+      el.apiStatusLine.textContent = `✅ 連線成功（${model}）！已自動儲存啟用 AI 外師。`;
     } catch (e) {
-      clearTimeout(timer);
       const reason = e && e.name === 'AbortError' ? '逾時未回應' : (e?.message || '網路異常');
       el.apiStatusLine.textContent = `⚠️ 連線失敗（${reason}）`;
     }
