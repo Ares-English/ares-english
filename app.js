@@ -72,6 +72,8 @@
     composerHint: document.getElementById('composerHint'),
     toast: document.getElementById('toast'),
 
+    btnSoundToggle: document.getElementById('btnSoundToggle'),
+    soundToggleIcon: document.getElementById('soundToggleIcon'),
     btnHandsFree: document.getElementById('btnHandsFree'),
     handsFreeBanner: document.getElementById('handsFreeBanner'),
     hfStatusText: document.getElementById('hfStatusText'),
@@ -574,7 +576,31 @@
     return list.find((s) => s.id === id) || list[0];
   }
 
+  function updateSoundToggleUI() {
+    if (!el.btnSoundToggle || !el.soundToggleIcon) return;
+    const on = state.autoSpeak !== false;
+    el.soundToggleIcon.textContent = on ? '🔊' : '🔇';
+    el.btnSoundToggle.classList.toggle('muted', !on);
+    el.btnSoundToggle.title = on ? '目前已開啟擴音自動朗讀（點一下靜音）' : '目前已靜音（點一下恢復擴音朗讀）';
+  }
+
+  function toggleSoundMode() {
+    const next = !(state.autoSpeak !== false);
+    state.autoSpeak = next;
+    if (el.autoSpeakToggle) el.autoSpeakToggle.checked = next;
+    updateSoundToggleUI();
+    persistSave(false);
+    if (!next) {
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      showToast('🔇 已切為靜音模式（外師不再自動唸出）');
+    } else {
+      playSoftBeep();
+      showToast('🔊 已開啟擴音自動朗讀');
+    }
+  }
+
   function updateHeaderUI() {
+    updateSoundToggleUI();
     const scenario = getScenario(state.currentScenarioId);
     const name = (state.tutorName || 'Ares').trim();
     el.tutorNameLabel.textContent = `${name} 外師`;
@@ -1558,6 +1584,7 @@ Return STRICT JSON only (no markdown fences):
     }
   });
 
+  el.btnSoundToggle.addEventListener('click', toggleSoundMode);
   el.btnMic.addEventListener('click', () => startChatRecording(false));
   el.btnHandsFree.addEventListener('click', toggleHandsFree);
   el.btnStopHandsFree.addEventListener('click', stopHandsFree);
