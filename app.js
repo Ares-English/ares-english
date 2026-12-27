@@ -1700,9 +1700,19 @@ Return STRICT JSON only (no markdown fences):
 
     removeTypingBubble();
 
-    state.totalTurns += 1;
-    state.comfortStreak += 1;
-    maybeLevelUp();
+    const transcriptStr = (result.transcript || '').trim();
+    const audioFailed = viaAudio && (
+      result.source !== 'ai' ||
+      !transcriptStr ||
+      /^\[?\s*聽不清楚\s*\]?$/.test(transcriptStr)
+    );
+    const isMeaningfulTurn = !audioFailed;
+
+    if (isMeaningfulTurn) {
+      state.totalTurns += 1;
+      state.comfortStreak += 1;
+      maybeLevelUp();
+    }
 
     const tutorMsg = {
       role: 'tutor',
@@ -2488,6 +2498,18 @@ Return STRICT JSON only (no markdown fences):
     handleImportFile(e.target.files?.[0]);
     e.target.value = '';
   });
+  const btnResetStats = document.getElementById('btnResetStats');
+  if (btnResetStats) {
+    btnResetStats.addEventListener('click', () => {
+      if (!confirm('要把「已自然聊了回合數、連續順暢次數、目前自動程度」歸零重算嗎？\n（你的 API 金鑰、聲音設定、單字花園、離線句庫都會完整保留！）')) return;
+      state.totalTurns = 0;
+      state.comfortStreak = 0;
+      state.adaptiveLevelIdx = 0;
+      persistSave(false);
+      updateHeaderUI();
+      showToast('✅ 回合統計已歸零，其他資料全部完整保留！');
+    });
+  }
 
   el.btnCloseMirror.addEventListener('click', closeMirrorModal);
   el.btnMirrorPlayModel.addEventListener('click', () => {
