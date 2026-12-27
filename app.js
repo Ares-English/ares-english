@@ -23,6 +23,7 @@
     totalTurns: 0,
     scenarioTurnMap: {},
     wordMemory: {},
+    offlineVault: [],
     chatHistory: [],
     lastSavedAt: null
   };
@@ -105,6 +106,7 @@
     autoSpeakToggle: document.getElementById('autoSpeakToggle'),
     hfSecondsSelect: document.getElementById('hfSecondsSelect'),
     btnTestVoice: document.getElementById('btnTestVoice'),
+    vaultInfoLine: document.getElementById('vaultInfoLine'),
     saveTimeInfo: document.getElementById('saveTimeInfo'),
     btnManualSave: document.getElementById('btnManualSave'),
     btnExportSave: document.getElementById('btnExportSave'),
@@ -149,6 +151,8 @@
           base.wordMemory = raw[k];
         } else if (k === 'scenarioTurnMap' && typeof raw[k] === 'object') {
           base.scenarioTurnMap = raw[k];
+        } else if (k === 'offlineVault' && Array.isArray(raw[k])) {
+          base.offlineVault = raw[k].slice(-200);
         } else if (k === 'chatHistory' && Array.isArray(raw[k])) {
           base.chatHistory = raw[k].slice(-80);
         } else {
@@ -173,7 +177,73 @@
     }
   }
 
+  function saveLineToOfflineVault(result) {
+    if (!result || !result.reply || result.source !== 'ai') return;
+    if (!Array.isArray(state.offlineVault)) state.offlineVault = [];
+    const norm = result.reply.trim().toLowerCase();
+    if (norm.length < 8) return;
+    const exists = state.offlineVault.some((item) => (item.reply || '').trim().toLowerCase() === norm);
+    if (exists) return;
+
+    state.offlineVault.push({
+      reply: result.reply,
+      simpleExplain: result.simpleExplain || '',
+      zhHint: result.zhHint || '',
+      focusWords: Array.isArray(result.focusWords) ? result.focusWords : [],
+      pronounce: result.pronounce && result.pronounce.word ? result.pronounce : null,
+      chips: Array.isArray(result.chips) ? result.chips.slice(0, 3) : [],
+      scenarioId: state.currentScenarioId || 'daily_chat',
+      savedAt: Date.now(),
+      replayCount: 0,
+      struggled: false
+    });
+
+    // Keep up to 200 items, preferring to drop oldest non-struggled items first
+    if (state.offlineVault.length > 200) {
+      const dropIdx = state.offlineVault.findIndex((item) => !item.struggled);
+      state.offlineVault.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+    }
+    updateVaultInfoLabel();
+  }
+
+  function markVaultLineStruggled(replyText) {
+    if (!Array.isArray(state.offlineVault) || !replyText) return;
+    const norm = replyText.trim().toLowerCase();
+    const hit = state.offlineVault.find((item) => (item.reply || '').trim().toLowerCase() === norm);
+    if (hit) hit.struggled = true;
+  }
+
+  function pickFromOfflineVault() {
+    if (!Array.isArray(state.offlineVault) || state.offlineVault.length === 0) return null;
+    const sorted = [...state.offlineVault].sort((a, b) => {
+      if (Boolean(b.struggled) !== Boolean(a.struggled)) return b.struggled ? 1 : -1;
+      return (a.replayCount || 0) - (b.replayCount || 0);
+    });
+    const pick = sorted[0];
+    if (!pick) return null;
+    pick.replayCount = (pick.replayCount || 0) + 1;
+    return {
+      reply: pick.reply,
+      simpleExplain: pick.simpleExplain || pick.reply,
+      zhHint: pick.zhHint || '',
+      focusWords: pick.focusWords || [],
+      pronounce: pick.pronounce || null,
+      chips: pick.chips && pick.chips.length ? pick.chips : ['Let us try another one!', 'Can you say it slowly?'],
+      source: 'vault'
+    };
+  }
+
+  function updateVaultInfoLabel() {
+    if (!el.vaultInfoLine) return;
+    const count = Array.isArray(state.offlineVault) ? state.offlineVault.length : 0;
+    const struggled = Array.isArray(state.offlineVault)
+      ? state.offlineVault.filter((i) => i.struggled).length
+      : 0;
+    el.vaultInfoLine.textContent = `📚 專屬離線句庫：已累積 ${count} / 200 句（曾卡住優先重溫 ${struggled} 句）`;
+  }
+
   function updateSaveTimeLabel() {
+    updateVaultInfoLabel();
     if (!state.lastSavedAt) {
       el.saveTimeInfo.textContent = '上次自動存檔：尚未紀錄';
       return;
@@ -762,6 +832,7 @@
         msg.helpedTracked = true;
         state.comfortStreak = 0; // reset gentle streak when needing Chinese
         recordWordsHelped(msg.focusWords);
+        markVaultLineStruggled(msg.reply);
         updateHeaderUI();
       }
       persistSave(false);
@@ -799,7 +870,12 @@
 
     const meta = document.createElement('div');
     meta.className = 'msg-meta';
-    meta.textContent = msg.source === 'ai' ? 'AI 即時外師' : '離線守護引擎';
+    meta.textContent =
+      msg.source === 'ai'
+        ? 'AI 即時外師'
+        : msg.source === 'vault'
+        ? '離線重溫（AI 真實對話）'
+        : '離線守護引擎';
     row.appendChild(meta);
 
     el.chatArea.appendChild(row);
@@ -916,7 +992,18 @@
     }
 
     const nextIdx = state.scenarioTurnMap[scenario.id] || 1;
+    // Mix in real learned AI sentences when offline vault has content
+    if (nextIdx >= scenario.turns.length && Array.isArray(state.offlineVault) && state.offlineVault.length > 0) {
+      const vaultReply = pickFromOfflineVault();
+      if (vaultReply) return vaultReply;
+    }
+
     if (nextIdx < scenario.turns.length) {
+      // Roughly 40% chance to sneak in a struggled/unreviewed AI line instead of repeating fixed script
+      if (Array.isArray(state.offlineVault) && state.offlineVault.length >= 3 && Math.random() < 0.4) {
+        const vaultReply = pickFromOfflineVault();
+        if (vaultReply) return vaultReply;
+      }
       const turn = scenario.turns[nextIdx];
       state.scenarioTurnMap[scenario.id] = nextIdx + 1;
       return {
@@ -1161,6 +1248,9 @@ Return STRICT JSON only (no markdown fences):
     };
 
     state.chatHistory.push(tutorMsg);
+    if (tutorMsg.source === 'ai') {
+      saveLineToOfflineVault(tutorMsg);
+    }
     recordWordsSeen(tutorMsg.focusWords);
     appendMessageDOM(tutorMsg, state.chatHistory.length - 1);
     renderChips(result.chips);
