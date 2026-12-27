@@ -34,6 +34,9 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <button class="icon-btn handsfree-btn" id="btnHandsFree" aria-label="免手控自動對話" title="戴耳機免手控自動對話（上班／通勤模式）">
+          <span class="btn-emoji">🎧</span>
+        </button>
         <button class="icon-btn" id="btnScenarios" aria-label="情境" title="切換練習情境">
           <span class="btn-emoji">🗂️</span>
         </button>
@@ -56,6 +59,15 @@
       <div class="progress-track">
         <div class="progress-fill" id="progressFill" style="width: 8%"></div>
       </div>
+    </div>
+
+    <!-- Hands-Free Auto Mode Banner -->
+    <div class="handsfree-banner hidden" id="handsFreeBanner">
+      <div class="hf-left">
+        <span class="hf-pulse"></span>
+        <span id="hfStatusText">🎧 免手控對話中：外師講完會自動聽你說…</span>
+      </div>
+      <button class="hf-stop-btn" id="btnStopHandsFree" type="button">暫停</button>
     </div>
 
     <!-- Main Chat Area -->
@@ -180,6 +192,20 @@
           <option value="0.88">自然偏慢（0.88x 推薦）</option>
           <option value="1.0">一般語速（1.0x）</option>
         </select>
+
+        <label class="toggle-row" for="autoSpeakToggle">
+          <span>🔊 外師回覆後自動唸出（免按聽）</span>
+          <input type="checkbox" id="autoSpeakToggle" checked />
+        </label>
+
+        <label class="field-label" for="hfSecondsSelect">免手控模式下，每輪自動聽你說幾秒</label>
+        <select id="hfSecondsSelect" class="text-field">
+          <option value="6">6 秒（短句快節奏）</option>
+          <option value="8">8 秒（推薦・自然思考時間）</option>
+          <option value="12">12 秒（慢慢想句子）</option>
+        </select>
+
+        <button class="secondary-btn full-width" id="btnTestVoice" type="button" style="margin-top:10px;">🔊 測試手機發音（沒聲音請關側邊靜音鍵）</button>
       </div>
 
       <div class="setting-card">

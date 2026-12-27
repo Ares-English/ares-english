@@ -13,6 +13,8 @@
     tutorName: 'Ares',
     tutorStyle: 'warm',
     speechRate: 0.88,
+    autoSpeak: true,
+    hfSeconds: 8,
     currentScenarioId: 'daily_chat',
     adaptiveLevelIdx: 0,
     comfortStreak: 0,
@@ -40,6 +42,9 @@
   let recordSeconds = 0;
   let recordCanceled = false;
   let englishVoices = [];
+  let handsFreeActive = false;
+  let handsFreeTimer = null;
+  let audioCtx = null;
 
   // DOM refs
   const el = {
@@ -65,6 +70,10 @@
     composerHint: document.getElementById('composerHint'),
     toast: document.getElementById('toast'),
 
+    btnHandsFree: document.getElementById('btnHandsFree'),
+    handsFreeBanner: document.getElementById('handsFreeBanner'),
+    hfStatusText: document.getElementById('hfStatusText'),
+    btnStopHandsFree: document.getElementById('btnStopHandsFree'),
     btnScenarios: document.getElementById('btnScenarios'),
     btnWords: document.getElementById('btnWords'),
     btnSettings: document.getElementById('btnSettings'),
@@ -86,6 +95,9 @@
     tutorNameInput: document.getElementById('tutorNameInput'),
     tutorStyleSelect: document.getElementById('tutorStyleSelect'),
     speechRateSelect: document.getElementById('speechRateSelect'),
+    autoSpeakToggle: document.getElementById('autoSpeakToggle'),
+    hfSecondsSelect: document.getElementById('hfSecondsSelect'),
+    btnTestVoice: document.getElementById('btnTestVoice'),
     saveTimeInfo: document.getElementById('saveTimeInfo'),
     btnManualSave: document.getElementById('btnManualSave'),
     btnExportSave: document.getElementById('btnExportSave'),
@@ -224,35 +236,144 @@
 
   function pickEnglishVoice() {
     if (!englishVoices.length) loadVoices();
+    const localEn = englishVoices.filter((v) => v.localService);
+    const pool = localEn.length ? localEn : englishVoices;
     const preferred = [
-      (v) => /Samantha|Ava|Allison|Karen|Moira|Siri/i.test(v.name),
+      (v) => v.lang === 'en-US' && /Samantha|Ava|Allison|Aaron|Nicky/i.test(v.name),
       (v) => v.lang === 'en-US',
-      (v) => v.lang === 'en-PH',
-      (v) => v.lang === 'en-GB'
+      (v) => v.lang === 'en-GB',
+      (v) => v.lang === 'en-AU'
     ];
     for (const fn of preferred) {
-      const hit = englishVoices.find(fn);
+      const hit = pool.find(fn);
       if (hit) return hit;
     }
-    return englishVoices[0] || null;
+    return null; // Let iOS choose default system English voice cleanly
   }
 
-  function speakText(text, rateOverride) {
+  function playSoftBeep() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 660;
+      gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.18);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.2);
+    } catch (_) {}
+  }
+
+  function speakText(text, rateOverride, onDone) {
     if (!('speechSynthesis' in window) || !text) {
       showToast('此瀏覽器暫不支援語音朗讀');
+      if (typeof onDone === 'function') onDone();
       return;
     }
     try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = 'en-US';
-      const voice = pickEnglishVoice();
-      if (voice) utter.voice = voice;
-      utter.rate = rateOverride || Number(state.speechRate) || 0.88;
-      utter.pitch = 1.0;
-      window.speechSynthesis.speak(utter);
+      const synth = window.speechSynthesis;
+      const shouldCancel = synth.speaking || synth.pending;
+      if (shouldCancel) synth.cancel();
+
+      const startSpeak = () => {
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'en-US';
+        const voice = pickEnglishVoice();
+        if (voice) utter.voice = voice;
+        utter.rate = rateOverride || Number(state.speechRate) || 0.88;
+        utter.pitch = 1.0;
+        utter.volume = 1.0;
+
+        let finished = false;
+        const finishOnce = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(fallbackTimer);
+          if (typeof onDone === 'function') onDone();
+        };
+
+        // Fallback timer in case iOS WebKit forgets to fire onend
+        const estMs = Math.max(2500, Math.min(20000, text.length * 95));
+        const fallbackTimer = setTimeout(finishOnce, estMs);
+
+        utter.onend = finishOnce;
+        utter.onerror = (ev) => {
+          if (ev && ev.error !== 'canceled' && ev.error !== 'interrupted') {
+            showToast('🔇 沒聽到聲音？請關閉 iPhone 側邊靜音鍵並調高音量', 3400);
+          }
+          finishOnce();
+        };
+
+        synth.speak(utter);
+      };
+
+      // Small delay after cancel prevents classic iOS Safari silent-drop bug
+      setTimeout(startSpeak, shouldCancel ? 60 : 15);
     } catch (e) {
-      showToast('無法播放語音，請確認手機未切靜音');
+      showToast('無法播放語音，請確認 iPhone 未開靜音鍵');
+      if (typeof onDone === 'function') onDone();
+    }
+  }
+
+  function setHandsFreeStatus(text) {
+    if (el.hfStatusText) el.hfStatusText.textContent = text;
+  }
+
+  function stopHandsFree() {
+    handsFreeActive = false;
+    clearTimeout(handsFreeTimer);
+    el.btnHandsFree.classList.remove('active');
+    el.handsFreeBanner.classList.add('hidden');
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      stopChatRecording(true);
+    }
+  }
+
+  function scheduleNextHandsFreeListen() {
+    if (!handsFreeActive || isBusy) return;
+    clearTimeout(handsFreeTimer);
+    setHandsFreeStatus('🎧 輪到你說囉！（聽到「叮」開始講）');
+    handsFreeTimer = setTimeout(() => {
+      if (!handsFreeActive || isBusy) return;
+      playSoftBeep();
+      if (navigator.onLine && (state.apiKey || '').trim()) {
+        startChatRecording(true);
+      } else {
+        // Offline hands-free gracefully advances scenario after listening pause
+        setHandsFreeStatus('🚇 離線自動播放中：講完會自動下一句');
+        const waitSec = Number(state.hfSeconds) || 8;
+        handsFreeTimer = setTimeout(() => {
+          if (!handsFreeActive || isBusy) return;
+          handleTurn({ text: '(I replied out loud in offline hands-free mode.)', viaAudio: false });
+        }, waitSec * 1000);
+      }
+    }, 450);
+  }
+
+  function toggleHandsFree() {
+    if (handsFreeActive) {
+      stopHandsFree();
+      showToast('已暫停免手控模式');
+      return;
+    }
+    handsFreeActive = true;
+    el.btnHandsFree.classList.add('active');
+    el.handsFreeBanner.classList.remove('hidden');
+    playSoftBeep(); // Unlock iOS audio context on user tap
+
+    const lastTutor = [...state.chatHistory].reverse().find((m) => m.role === 'tutor');
+    if (lastTutor && lastTutor.reply) {
+      setHandsFreeStatus('🔊 外師正在唸這一句給你聽…');
+      speakText(lastTutor.reply, null, scheduleNextHandsFreeListen);
+    } else {
+      scheduleNextHandsFreeListen();
     }
   }
 
@@ -786,7 +907,7 @@ Return STRICT JSON only (no markdown fences):
       throw new Error('offline');
     }
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
     const recent = state.chatHistory
       .filter((m) => m.role === 'user' || m.role === 'tutor')
@@ -830,7 +951,10 @@ Return STRICT JSON only (no markdown fences):
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
         body: JSON.stringify(body),
         signal: controller.signal
       });
@@ -935,6 +1059,13 @@ Return STRICT JSON only (no markdown fences):
 
     isBusy = false;
     el.btnSend.disabled = false;
+
+    if (handsFreeActive) {
+      setHandsFreeStatus('🔊 外師正在回應你…');
+      speakText(tutorMsg.reply, null, scheduleNextHandsFreeListen);
+    } else if (state.autoSpeak) {
+      speakText(tutorMsg.reply);
+    }
   }
 
   function sendUserText(raw) {
@@ -970,7 +1101,7 @@ Return STRICT JSON only (no markdown fences):
     });
   }
 
-  async function startChatRecording() {
+  async function startChatRecording(autoStopForHandsFree) {
     if (isBusy) return;
 
     // If offline or no API key, guide user to self-mirror playback right away
@@ -984,6 +1115,7 @@ Return STRICT JSON only (no markdown fences):
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showToast('此瀏覽器不支援錄音（iPhone 請用 HTTPS 網址開啟）');
+      if (handsFreeActive) stopHandsFree();
       return;
     }
 
@@ -994,6 +1126,7 @@ Return STRICT JSON only (no markdown fences):
       audioChunks = [];
       recordCanceled = false;
       recordSeconds = 0;
+      const limitSec = autoStopForHandsFree ? (Number(state.hfSeconds) || 8) : 30;
 
       mediaRecorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) audioChunks.push(e.data);
@@ -1009,24 +1142,36 @@ Return STRICT JSON only (no markdown fences):
         const actualMime = mediaRecorder.mimeType || mime || 'audio/mp4';
         const blob = new Blob(audioChunks, { type: actualMime });
         const base64 = await blobToBase64(blob);
+        if (handsFreeActive) setHandsFreeStatus('🤔 外師正在聽懂你的英文…');
         handleTurn({ audioBase64: base64, audioMime: actualMime, viaAudio: true });
       };
 
       mediaRecorder.start();
       el.inputRow.classList.add('hidden');
       el.recordingBar.classList.remove('hidden');
-      el.recLabel.textContent = '正在聽你說英文… 0:00';
+      el.recLabel.textContent = autoStopForHandsFree
+        ? `🎙️ 自動聽你說（剩 ${limitSec} 秒）`
+        : '正在聽你說英文… 0:00';
+      if (autoStopForHandsFree) setHandsFreeStatus(`🎙️ 說英文中…剩 ${limitSec} 秒自動送出`);
+
       recordTimer = setInterval(() => {
         recordSeconds += 1;
-        const m = Math.floor(recordSeconds / 60);
-        const s = String(recordSeconds % 60).padStart(2, '0');
-        el.recLabel.textContent = `正在聽你說英文… ${m}:${s}`;
-        if (recordSeconds >= 30) {
+        if (autoStopForHandsFree) {
+          const left = Math.max(0, limitSec - recordSeconds);
+          el.recLabel.textContent = `🎙️ 自動聽你說（剩 ${left} 秒）`;
+          setHandsFreeStatus(`🎙️ 說英文中…剩 ${left} 秒自動送出`);
+        } else {
+          const m = Math.floor(recordSeconds / 60);
+          const s = String(recordSeconds % 60).padStart(2, '0');
+          el.recLabel.textContent = `正在聽你說英文… ${m}:${s}`;
+        }
+        if (recordSeconds >= limitSec) {
           stopChatRecording(false);
         }
       }, 1000);
     } catch (e) {
       showToast('無法開啟麥克風，請允許 Safari 麥克風權限');
+      if (handsFreeActive) stopHandsFree();
     }
   }
 
@@ -1184,6 +1329,8 @@ Return STRICT JSON only (no markdown fences):
     el.tutorNameInput.value = state.tutorName || 'Ares';
     el.tutorStyleSelect.value = state.tutorStyle || 'warm';
     el.speechRateSelect.value = String(state.speechRate || 0.88);
+    el.autoSpeakToggle.checked = state.autoSpeak !== false;
+    el.hfSecondsSelect.value = String(state.hfSeconds || 8);
     el.apiStatusLine.textContent = state.apiKey
       ? '已儲存金鑰 — 有網路自動使用 AI 外師，斷網自動守護。'
       : '尚未設定金鑰 — 目前以離線情境引擎守護學習。';
@@ -1199,23 +1346,36 @@ Return STRICT JSON only (no markdown fences):
     }
     el.apiStatusLine.textContent = '測試連線中…';
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
+    const timer = setTimeout(() => controller.abort(), 10000);
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key
+          },
           body: JSON.stringify({ contents: [{ parts: [{ text: 'Say hi in 2 words.' }] }] }),
           signal: controller.signal
         }
       );
       clearTimeout(timer);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        let detail = '';
+        try {
+          const errJson = await res.json();
+          detail = errJson?.error?.message || '';
+        } catch (_) {}
+        const shortDetail = detail ? `：${detail.slice(0, 90)}` : '';
+        el.apiStatusLine.textContent = `⚠️ 連線失敗（HTTP ${res.status}${shortDetail}）`;
+        return;
+      }
       el.apiStatusLine.textContent = '✅ 連線成功！記得按下方「儲存設定」。';
     } catch (e) {
       clearTimeout(timer);
-      el.apiStatusLine.textContent = '⚠️ 連線失敗，請檢查金鑰、模型或網路狀態。';
+      const reason = e && e.name === 'AbortError' ? '逾時未回應' : (e?.message || '網路異常');
+      el.apiStatusLine.textContent = `⚠️ 連線失敗（${reason}）`;
     }
   }
 
@@ -1266,7 +1426,13 @@ Return STRICT JSON only (no markdown fences):
     }
   });
 
-  el.btnMic.addEventListener('click', startChatRecording);
+  el.btnMic.addEventListener('click', () => startChatRecording(false));
+  el.btnHandsFree.addEventListener('click', toggleHandsFree);
+  el.btnStopHandsFree.addEventListener('click', stopHandsFree);
+  el.btnTestVoice.addEventListener('click', () => {
+    playSoftBeep();
+    speakText('Hello! Can you hear me clearly? Let us practice together!', Number(el.speechRateSelect.value) || 0.88);
+  });
   el.btnCancelRec.addEventListener('click', () => stopChatRecording(true));
   el.btnStopSendRec.addEventListener('click', () => stopChatRecording(false));
 
@@ -1308,6 +1474,8 @@ Return STRICT JSON only (no markdown fences):
     state.tutorName = el.tutorNameInput.value.trim() || 'Ares';
     state.tutorStyle = el.tutorStyleSelect.value;
     state.speechRate = Number(el.speechRateSelect.value) || 0.88;
+    state.autoSpeak = Boolean(el.autoSpeakToggle.checked);
+    state.hfSeconds = Number(el.hfSecondsSelect.value) || 8;
     persistSave(false);
     updateHeaderUI();
     evaluateBaselineMode();

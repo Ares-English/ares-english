@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ares-english-tutor-v1';
+const CACHE_NAME = 'ares-english-tutor-v3';
 const STATIC_ASSETS = [
   './',
   './index.html',
