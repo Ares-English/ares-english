@@ -247,10 +247,30 @@ html, body {
   transition: width 0.35s ease;
 }
 
+.sound-btn.muted {
+  background: #ece7dc;
+  border-color: #d6cec0;
+  opacity: 0.85;
+}
+
 .handsfree-btn.active {
   background: var(--primary);
   border-color: var(--primary);
   box-shadow: 0 0 0 3px rgba(31, 95, 91, 0.22);
+}
+
+@media (max-width: 420px) {
+  .topbar-actions {
+    gap: 4px;
+  }
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .btn-emoji {
+    font-size: 15px;
+  }
 }
 
 .handsfree-banner {
