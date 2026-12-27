@@ -47,6 +47,7 @@
   let handsFreeActive = false;
   let handsFreeTimer = null;
   let audioCtx = null;
+  let lastAnnouncedNetMode = null;
 
   // DOM refs
   const el = {
@@ -219,16 +220,31 @@
     }
   }
 
+  function announceModeInHeadphones(nextMode) {
+    if (!handsFreeActive || state.autoSpeak === false) return;
+    if (lastAnnouncedNetMode === nextMode) return;
+    lastAnnouncedNetMode = nextMode;
+    if (nextMode === 'offline') {
+      playSoftBeep();
+      speakText('Signal dropped. Switching to offline practice mode.', 0.92);
+    } else if (nextMode === 'online') {
+      playSoftBeep();
+      speakText('Back online. Live A I tutor is ready!', 0.92);
+    }
+  }
+
   window.addEventListener('online', () => {
     evaluateBaselineMode();
     if (state.apiKey) {
       showToast('📶 網路已恢復！下一句自動接回 AI 外師');
+      announceModeInHeadphones('online');
     }
   });
 
   window.addEventListener('offline', () => {
     setMode('offline', '離線守護中');
     showToast('🚇 訊號中斷，已自動切為離線守護模式');
+    announceModeInHeadphones('offline');
   });
 
   // --- Speech Synthesis (TTS) ---
@@ -1088,9 +1104,11 @@ Return STRICT JSON only (no markdown fences):
       try {
         result = await callGeminiTutor({ text, audioBase64, audioMime });
         setMode('online', 'AI 即時外師');
+        lastAnnouncedNetMode = 'online';
       } catch (err) {
         setMode('offline', '已自動切離線');
         showToast('📶 訊號不穩，已無感切換離線外師不中斷', 2800);
+        announceModeInHeadphones('offline');
         if (viaAudio) {
           // Offline fallback cannot inspect waveform
           result = {
