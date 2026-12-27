@@ -15,6 +15,8 @@
     speechRate: 0.88,
     accent: 'en-US',
     voiceName: '',
+    aiTtsEnabled: true,
+    aiVoiceName: 'Sulafat',
     autoSpeak: true,
     hfSeconds: 8,
     currentScenarioId: 'daily_chat',
@@ -101,6 +103,9 @@
     tutorNameInput: document.getElementById('tutorNameInput'),
     tutorStyleSelect: document.getElementById('tutorStyleSelect'),
     accentSelect: document.getElementById('accentSelect'),
+    aiTtsToggle: document.getElementById('aiTtsToggle'),
+    aiVoiceSelect: document.getElementById('aiVoiceSelect'),
+    btnPreviewAiVoice: document.getElementById('btnPreviewAiVoice'),
     voiceSelect: document.getElementById('voiceSelect'),
     btnPreviewVoice: document.getElementById('btnPreviewVoice'),
     speechRateSelect: document.getElementById('speechRateSelect'),
@@ -446,7 +451,136 @@
     } catch (_) {}
   }
 
-  function speakText(text, rateOverride, onDone, opts) {
+  // --- AI Natural TTS (Gemini 3.8 Flash-Lite TTS) + Device Fallback ---
+  const AI_TTS_CACHE_MAX = 40;
+  const aiTtsCache = new Map(); // cacheKey -> objectURL (audio/wav)
+  const aiTtsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
+  let activeAiAudio = null;
+  let aiSpeakSeq = 0;
+
+  function stopAiAudio() {
+    if (activeAiAudio) {
+      try {
+        activeAiAudio.pause();
+        activeAiAudio.currentTime = 0;
+        activeAiAudio.onended = null;
+        activeAiAudio.onerror = null;
+      } catch (_) {}
+    }
+  }
+
+  function buildTtsStyle(accent, rate) {
+    const accentHint = {
+      'en-US': 'warm natural American English',
+      'en-PH': 'warm friendly Filipino English tutor accent',
+      'en-GB': 'clear friendly British English',
+      'en-AU': 'relaxed friendly Australian English'
+    }[accent] || 'warm natural American English';
+    const paceHint = rate <= 0.75
+      ? 'speaking slowly and very clearly for a beginner'
+      : rate <= 0.85
+        ? 'speaking slightly slowly and patiently like a kind tutor'
+        : 'speaking at a natural, relaxed conversational pace';
+    return `${accentHint}, ${paceHint}, gentle and encouraging`;
+  }
+
+  function base64ToBlobUrl(b64, mimeType) {
+    const binary = atob(b64);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+    return URL.createObjectURL(blob);
+  }
+
+  async function synthesizeGeminiTts(text, voiceName, accent, rate) {
+    const style = buildTtsStyle(accent, rate);
+    const cacheKey = `${voiceName}|${accent}|${rate <= 0.75 ? 'slow' : 'norm'}|${text}`;
+    if (aiTtsCache.has(cacheKey)) {
+      return aiTtsCache.get(cacheKey);
+    }
+
+    const key = (state.apiKey || '').trim();
+    if (!key) throw new Error('no_api_key');
+
+    const payload = {
+      input: [{
+        type: 'user_input',
+        content: [{
+          type: 'text',
+          text,
+          annotations: [{
+            type: 'speech_metadata',
+            style
+          }]
+        }]
+      }],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [{ voice: voiceName || 'Sulafat' }]
+      }
+    };
+
+    let lastErr = null;
+    for (const model of aiTtsModels) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 11000);
+      try {
+        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key
+          },
+          body: JSON.stringify({ model, ...payload }),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (res.status === 404) {
+          lastErr = new Error(`model_not_found:${model}`);
+          continue;
+        }
+        if (!res.ok) {
+          lastErr = new Error(`http_${res.status}`);
+          break;
+        }
+        const data = await res.json();
+        const steps = Array.isArray(data.steps) ? data.steps : [];
+        let audioB64 = null;
+        let audioMime = 'audio/wav';
+        for (const step of steps) {
+          if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+            for (const item of step.content) {
+              if (item && item.type === 'audio' && item.data) {
+                audioB64 = item.data;
+                if (item.mime_type) audioMime = item.mime_type;
+              }
+            }
+          }
+        }
+        if (!audioB64) {
+          lastErr = new Error('empty_audio');
+          break;
+        }
+        const url = base64ToBlobUrl(audioB64, audioMime);
+        if (aiTtsCache.size >= AI_TTS_CACHE_MAX) {
+          const oldestKey = aiTtsCache.keys().next().value;
+          const oldUrl = aiTtsCache.get(oldestKey);
+          aiTtsCache.delete(oldestKey);
+          try { URL.revokeObjectURL(oldUrl); } catch (_) {}
+        }
+        aiTtsCache.set(cacheKey, url);
+        return url;
+      } catch (err) {
+        clearTimeout(timer);
+        lastErr = err;
+        break;
+      }
+    }
+    throw lastErr || new Error('tts_failed');
+  }
+
+  function speakWithDeviceTts(text, rateOverride, onDone, opts) {
     if (!('speechSynthesis' in window) || !text) {
       showToast('此瀏覽器暫不支援語音朗讀');
       if (typeof onDone === 'function') onDone();
@@ -503,6 +637,71 @@
     }
   }
 
+  function speakText(text, rateOverride, onDone, opts) {
+    if (!text) {
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
+
+    const mySeq = ++aiSpeakSeq;
+    stopAiAudio();
+    if ('speechSynthesis' in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+      window.speechSynthesis.cancel();
+    }
+
+    const forceDevice = Boolean(opts && opts.forceDevice);
+    const forceAi = Boolean(opts && opts.forceAi);
+    const canUseAi = !forceDevice &&
+      (forceAi || state.aiTtsEnabled !== false) &&
+      Boolean((state.apiKey || '').trim()) &&
+      navigator.onLine !== false;
+
+    if (!canUseAi) {
+      speakWithDeviceTts(text, rateOverride, onDone, opts);
+      return;
+    }
+
+    const accent = (opts && opts.accent) || state.accent || 'en-US';
+    const aiVoiceName = (opts && opts.aiVoiceName) || state.aiVoiceName || 'Sulafat';
+    const targetRate = rateOverride || Number(state.speechRate) || 0.88;
+
+    synthesizeGeminiTts(text, aiVoiceName, accent, targetRate)
+      .then((blobUrl) => {
+        if (mySeq !== aiSpeakSeq) return;
+        if (!activeAiAudio) activeAiAudio = new Audio();
+        activeAiAudio.src = blobUrl;
+        activeAiAudio.playbackRate = targetRate <= 0.75 ? 0.88 : 1.0;
+
+        let finished = false;
+        const finishOnce = () => {
+          if (finished) return;
+          finished = true;
+          if (typeof onDone === 'function') onDone();
+        };
+
+        activeAiAudio.onended = finishOnce;
+        activeAiAudio.onerror = () => {
+          if (mySeq !== aiSpeakSeq) return;
+          speakWithDeviceTts(text, rateOverride, onDone, opts);
+        };
+
+        const p = activeAiAudio.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            if (mySeq !== aiSpeakSeq) return;
+            speakWithDeviceTts(text, rateOverride, onDone, opts);
+          });
+        }
+      })
+      .catch((err) => {
+        if (mySeq !== aiSpeakSeq) return;
+        if (forceAi) {
+          showToast('AI 語音暫時連不上，先用手機備援聲音試聽', 2800);
+        }
+        speakWithDeviceTts(text, rateOverride, onDone, opts);
+      });
+  }
+
   function setHandsFreeStatus(text) {
     if (el.hfStatusText) el.hfStatusText.textContent = text;
   }
@@ -512,6 +711,8 @@
     clearTimeout(handsFreeTimer);
     el.btnHandsFree.classList.remove('active');
     el.handsFreeBanner.classList.add('hidden');
+    aiSpeakSeq++;
+    stopAiAudio();
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     if (mediaRecorder && mediaRecorder.state === 'recording') {
       stopChatRecording(true);
@@ -1557,6 +1758,8 @@ Return STRICT JSON only (no markdown fences):
     el.tutorNameInput.value = state.tutorName || 'Ares';
     el.tutorStyleSelect.value = state.tutorStyle || 'warm';
     el.accentSelect.value = state.accent || 'en-US';
+    if (el.aiTtsToggle) el.aiTtsToggle.checked = state.aiTtsEnabled !== false;
+    if (el.aiVoiceSelect) el.aiVoiceSelect.value = state.aiVoiceName || 'Sulafat';
     populateVoiceOptions();
     el.voiceSelect.value = state.voiceName || '';
     el.speechRateSelect.value = String(state.speechRate || 0.88);
@@ -1725,6 +1928,8 @@ Return STRICT JSON only (no markdown fences):
   el.btnStopHandsFree.addEventListener('click', stopHandsFree);
   const applyAudioSettings = (toastMsg) => {
     state.accent = el.accentSelect.value || 'en-US';
+    state.aiTtsEnabled = el.aiTtsToggle ? Boolean(el.aiTtsToggle.checked) : true;
+    state.aiVoiceName = (el.aiVoiceSelect && el.aiVoiceSelect.value) || 'Sulafat';
     state.voiceName = el.voiceSelect.value || '';
     state.speechRate = Number(el.speechRateSelect.value) || 0.88;
     state.autoSpeak = Boolean(el.autoSpeakToggle.checked);
@@ -1736,9 +1941,19 @@ Return STRICT JSON only (no markdown fences):
     populateVoiceOptions();
     applyAudioSettings(`✅ 已套用口音：${el.accentSelect.value}`);
   });
+  if (el.aiTtsToggle) {
+    el.aiTtsToggle.addEventListener('change', () => {
+      applyAudioSettings(el.aiTtsToggle.checked ? '✨ 已開啟 AI 真人級語音' : '已切換為手機內建聲音');
+    });
+  }
+  if (el.aiVoiceSelect) {
+    el.aiVoiceSelect.addEventListener('change', () => {
+      applyAudioSettings(`✅ 已套用 AI 音色：${el.aiVoiceSelect.value}`);
+    });
+  }
   el.voiceSelect.addEventListener('change', () => {
     const label = el.voiceSelect.value || '自動推薦最自然的聲音';
-    applyAudioSettings(`✅ 已套用聲音：${label}`);
+    applyAudioSettings(`✅ 已套用備援聲音：${label}`);
   });
   el.speechRateSelect.addEventListener('change', () => {
     applyAudioSettings('✅ 已更新朗讀速度');
@@ -1749,7 +1964,27 @@ Return STRICT JSON only (no markdown fences):
   el.hfSecondsSelect.addEventListener('change', () => {
     applyAudioSettings('✅ 已更新自動聆聽秒數');
   });
-  const previewCurrentVoice = () => {
+  const previewAiVoice = () => {
+    applyAudioSettings();
+    const tutorName = (el.tutorNameInput.value || state.tutorName || 'Ares').trim();
+    const sample = `Hello! I am ${tutorName}, your English teacher. How was your day today? Let us practice a little together, no rush at all!`;
+    if (!(state.apiKey || '').trim()) {
+      showToast('請先填寫上方 Gemini API Key 才能試聽 AI 真人聲音', 3000);
+      return;
+    }
+    showToast('🎧 正在生成 AI 真人試聽…', 1800);
+    speakText(
+      sample,
+      Number(el.speechRateSelect.value) || 0.88,
+      null,
+      {
+        accent: el.accentSelect.value || 'en-US',
+        aiVoiceName: (el.aiVoiceSelect && el.aiVoiceSelect.value) || 'Sulafat',
+        forceAi: true
+      }
+    );
+  };
+  const previewDeviceVoice = () => {
     applyAudioSettings();
     const tutorName = (el.tutorNameInput.value || state.tutorName || 'Ares').trim();
     const sample = `Hello! I am ${tutorName}, your English teacher. How was your day today? Let us practice a little together, no rush at all!`;
@@ -1760,12 +1995,20 @@ Return STRICT JSON only (no markdown fences):
       null,
       {
         accent: el.accentSelect.value || 'en-US',
-        voiceName: el.voiceSelect.value || ''
+        voiceName: el.voiceSelect.value || '',
+        forceDevice: true
       }
     );
   };
-  if (el.btnPreviewVoice) el.btnPreviewVoice.addEventListener('click', previewCurrentVoice);
-  el.btnTestVoice.addEventListener('click', previewCurrentVoice);
+  if (el.btnPreviewAiVoice) el.btnPreviewAiVoice.addEventListener('click', previewAiVoice);
+  if (el.btnPreviewVoice) el.btnPreviewVoice.addEventListener('click', previewDeviceVoice);
+  el.btnTestVoice.addEventListener('click', () => {
+    if (el.aiTtsToggle && el.aiTtsToggle.checked && (state.apiKey || '').trim() && navigator.onLine !== false) {
+      previewAiVoice();
+    } else {
+      previewDeviceVoice();
+    }
+  });
   el.btnCancelRec.addEventListener('click', () => stopChatRecording(true));
   el.btnStopSendRec.addEventListener('click', () => stopChatRecording(false));
 
@@ -1807,6 +2050,8 @@ Return STRICT JSON only (no markdown fences):
     state.tutorName = el.tutorNameInput.value.trim() || 'Ares';
     state.tutorStyle = el.tutorStyleSelect.value;
     state.accent = el.accentSelect.value || 'en-US';
+    state.aiTtsEnabled = el.aiTtsToggle ? Boolean(el.aiTtsToggle.checked) : true;
+    state.aiVoiceName = (el.aiVoiceSelect && el.aiVoiceSelect.value) || 'Sulafat';
     state.voiceName = el.voiceSelect.value || '';
     state.speechRate = Number(el.speechRateSelect.value) || 0.88;
     state.autoSpeak = Boolean(el.autoSpeakToggle.checked);

@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=12" />
 </head>
 <body>
   <div class="app-shell">
@@ -198,7 +198,30 @@
           <option value="en-AU">🇦🇺 澳式口音（en-AU）</option>
         </select>
 
-        <label class="field-label" for="voiceSelect">外師聲音（自動偵測你手機可用聲音）</label>
+        <label class="toggle-row" for="aiTtsToggle">
+          <span>✨ 啟用 AI 真人級語音（超自然・有網自動用）</span>
+          <input type="checkbox" id="aiTtsToggle" checked />
+        </label>
+
+        <label class="field-label" for="aiVoiceSelect">AI 外師音色（Gemini Studio 精選自然聲）</label>
+        <div class="input-with-btn">
+          <select id="aiVoiceSelect" class="text-field">
+            <option value="Sulafat">🌟 Sulafat — 溫暖親切（預設推薦・最像溫柔外師）</option>
+            <option value="Aoede">☀️ Aoede — 輕鬆自然（美式日常聊天感）</option>
+            <option value="Kore">🎯 Kore — 清晰穩重（咬字最清楚・適合入門）</option>
+            <option value="Leda">🌼 Leda — 年輕活潑（開朗女聲）</option>
+            <option value="Callirrhoe">☕ Callirrhoe — 隨和放鬆（朋友閒聊感）</option>
+            <option value="Puck">⚡ Puck — 陽光有精神（男聲推薦）</option>
+            <option value="Achird">😊 Achird — 友善溫暖（親切男聲）</option>
+            <option value="Charon">🎙️ Charon — 沉穩清楚（成熟男聲）</option>
+          </select>
+          <button class="secondary-btn" id="btnPreviewAiVoice" type="button">🔊 試聽</button>
+        </div>
+        <p class="setting-desc" style="margin:6px 0 8px;font-size:11.5px;">
+          💡 有網路＋已填 Gemini Key 時，會自動用這個真人級聲音朗讀（重聽同一句免等待、免重複耗額度）；斷網才自動退回下方手機內建聲音。
+        </p>
+
+        <label class="field-label" for="voiceSelect">離線備援聲音（斷網或關閉 AI 語音時使用）</label>
         <div class="input-with-btn">
           <select id="voiceSelect" class="text-field">
             <option value="">自動推薦最自然的聲音</option>
@@ -206,7 +229,7 @@
           <button class="secondary-btn" id="btnPreviewVoice" type="button">🔊 試聽</button>
         </div>
         <p class="setting-desc" style="margin:6px 0 0;font-size:11.5px;">
-          💡 想讓聲音更像真人：可到 iPhone「設定 → 輔助使用 → 朗讀內容 → 聲音 → 英文」免費下載進階版語音，重開 App 就能選！
+          💡 若想連離線聲音也更自然：可到 iPhone「設定 → 輔助使用 → 朗讀內容 → 聲音 → 英文」免費下載進階版語音。
         </p>
 
         <label class="field-label" for="speechRateSelect">外師正常朗讀速度</label>
@@ -248,7 +271,7 @@
         <div class="setting-title">📱 iPhone 安裝成隨身 App 小提示</div>
         <p class="setting-desc">
           將此網頁部署到免費 HTTPS 空間（如 GitHub Pages 或 Cloudflare Pages）後，用 <strong>iPhone Safari</strong> 打開 → 點下方「分享」→「<strong>加入主畫面</strong>」，就能全螢幕開啟、離線不掉進度！<br/>
-          <span style="opacity:0.75;">目前版本：<strong>v11（聲音選好自動套用・過濾怪聲）</strong></span>
+          <span style="opacity:0.75;">目前版本：<strong>v12（新增 AI 真人級自然外師語音）</strong></span>
         </p>
       </div>
 
@@ -276,7 +299,7 @@
     </div>
   </div>
 
-  <script src="./scenarios.js?v=11"></script>
-  <script src="./app.js?v=11"></script>
+  <script src="./scenarios.js?v=12"></script>
+  <script src="./app.js?v=12"></script>
 </body>
 </html>
