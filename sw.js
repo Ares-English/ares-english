@@ -1,10 +1,10 @@
-const CACHE_NAME = 'ares-english-tutor-v3';
+const CACHE_NAME = 'ares-english-tutor-v4';
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './scenarios.js',
-  './app.js',
+  './styles.css?v=4',
+  './scenarios.js?v=4',
+  './app.js?v=4',
   './manifest.json',
   './icon.svg'
 ];
@@ -36,21 +36,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML so updates propagate smoothly, fallback to cache offline
-  if (req.mode === 'navigate' || url.pathname.endsWith('.html')) {
+  // Network-first for HTML / CSS / JS so iPhone never mixes new HTML with old JS/CSS
+  const isCodeOrDoc =
+    req.mode === 'navigate' ||
+    /\.(html|js|css|json)$/i.test(url.pathname);
+
+  if (isCodeOrDoc) {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          if (res && res.status === 200) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          }
           return res;
         })
-        .catch(() => caches.match(req).then((r) => r || caches.match('./index.html')))
+        .catch(() =>
+          caches.match(req).then((r) => r || caches.match('./index.html'))
+        )
     );
     return;
   }
 
-  // Cache-first for app static assets
+  // Cache-first for static media / icons
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
