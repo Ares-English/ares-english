@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./styles.css?v=7" />
 </head>
 <body>
   <div class="app-shell">
@@ -34,6 +34,9 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <button class="icon-btn sound-btn" id="btnSoundToggle" aria-label="聲音開關" title="自由切換開啟擴音朗讀／靜音">
+          <span class="btn-emoji" id="soundToggleIcon">🔊</span>
+        </button>
         <button class="icon-btn handsfree-btn" id="btnHandsFree" aria-label="免手控自動對話" title="戴耳機免手控自動對話（上班／通勤模式）">
           <span class="btn-emoji">🎧</span>
         </button>
@@ -241,7 +244,7 @@
         <div class="setting-title">📱 iPhone 安裝成隨身 App 小提示</div>
         <p class="setting-desc">
           將此網頁部署到免費 HTTPS 空間（如 GitHub Pages 或 Cloudflare Pages）後，用 <strong>iPhone Safari</strong> 打開 → 點下方「分享」→「<strong>加入主畫面</strong>」，就能全螢幕開啟、離線不掉進度！<br/>
-          <span style="opacity:0.75;">目前版本：<strong>v6（可選口音與聲音版）</strong></span>
+          <span style="opacity:0.75;">目前版本：<strong>v7（含頂部擴音／靜音自由切換）</strong></span>
         </p>
       </div>
 
@@ -269,7 +272,7 @@
     </div>
   </div>
 
-  <script src="./scenarios.js?v=6"></script>
-  <script src="./app.js?v=6"></script>
+  <script src="./scenarios.js?v=7"></script>
+  <script src="./app.js?v=7"></script>
 </body>
 </html>
