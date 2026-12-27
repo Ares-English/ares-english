@@ -1,0 +1,1367 @@
+(function () {
+  'use strict';
+
+  const SAVE_KEY = 'ares_english_tutor_save_v1';
+  const API_TEXT_TIMEOUT_MS = 7000;
+  const API_AUDIO_TIMEOUT_MS = 14000;
+  const LEVELS = ['A1+', 'A2', 'A2+', 'B1-'];
+
+  const DEFAULT_SAVE = {
+    version: 1,
+    apiKey: '',
+    model: 'gemini-2.5-flash',
+    tutorName: 'Ares',
+    tutorStyle: 'warm',
+    speechRate: 0.88,
+    currentScenarioId: 'daily_chat',
+    adaptiveLevelIdx: 0,
+    comfortStreak: 0,
+    totalTurns: 0,
+    scenarioTurnMap: {},
+    wordMemory: {},
+    chatHistory: [],
+    lastSavedAt: null
+  };
+
+  // Runtime state
+  let state = loadSave();
+  let currentMode = 'offline'; // 'online' | 'offline' | 'switching'
+  let isBusy = false;
+  let wordFilter = 'all';
+  let activeMirrorWord = null;
+  let mirrorAudioUrl = null;
+  let mirrorRecorder = null;
+  let mirrorChunks = [];
+
+  // Main chat audio recorder
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let recordTimer = null;
+  let recordSeconds = 0;
+  let recordCanceled = false;
+  let englishVoices = [];
+
+  // DOM refs
+  const el = {
+    tutorAvatar: document.getElementById('tutorAvatar'),
+    tutorNameLabel: document.getElementById('tutorNameLabel'),
+    levelBadge: document.getElementById('levelBadge'),
+    modePill: document.getElementById('modePill'),
+    modeText: document.getElementById('modeText'),
+    scenarioTag: document.getElementById('scenarioTag'),
+    wordCountBadge: document.getElementById('wordCountBadge'),
+    ribbonText: document.getElementById('ribbonText'),
+    progressFill: document.getElementById('progressFill'),
+    chatArea: document.getElementById('chatArea'),
+    chipStrip: document.getElementById('chipStrip'),
+    msgInput: document.getElementById('msgInput'),
+    btnSend: document.getElementById('btnSend'),
+    btnMic: document.getElementById('btnMic'),
+    inputRow: document.getElementById('inputRow'),
+    recordingBar: document.getElementById('recordingBar'),
+    recLabel: document.getElementById('recLabel'),
+    btnCancelRec: document.getElementById('btnCancelRec'),
+    btnStopSendRec: document.getElementById('btnStopSendRec'),
+    composerHint: document.getElementById('composerHint'),
+    toast: document.getElementById('toast'),
+
+    btnScenarios: document.getElementById('btnScenarios'),
+    btnWords: document.getElementById('btnWords'),
+    btnSettings: document.getElementById('btnSettings'),
+    btnQuickRestart: document.getElementById('btnQuickRestart'),
+
+    sheetBackdrop: document.getElementById('sheetBackdrop'),
+    sheetScenarios: document.getElementById('sheetScenarios'),
+    sheetWords: document.getElementById('sheetWords'),
+    sheetSettings: document.getElementById('sheetSettings'),
+    scenarioList: document.getElementById('scenarioList'),
+    wordStats: document.getElementById('wordStats'),
+    wordFilters: document.getElementById('wordFilters'),
+    wordList: document.getElementById('wordList'),
+
+    apiKeyInput: document.getElementById('apiKeyInput'),
+    modelSelect: document.getElementById('modelSelect'),
+    btnTestApi: document.getElementById('btnTestApi'),
+    apiStatusLine: document.getElementById('apiStatusLine'),
+    tutorNameInput: document.getElementById('tutorNameInput'),
+    tutorStyleSelect: document.getElementById('tutorStyleSelect'),
+    speechRateSelect: document.getElementById('speechRateSelect'),
+    saveTimeInfo: document.getElementById('saveTimeInfo'),
+    btnManualSave: document.getElementById('btnManualSave'),
+    btnExportSave: document.getElementById('btnExportSave'),
+    btnImportSave: document.getElementById('btnImportSave'),
+    btnResetSave: document.getElementById('btnResetSave'),
+    importFileInput: document.getElementById('importFileInput'),
+    btnSaveSettings: document.getElementById('btnSaveSettings'),
+
+    mirrorModal: document.getElementById('mirrorModal'),
+    mirrorWord: document.getElementById('mirrorWord'),
+    mirrorTip: document.getElementById('mirrorTip'),
+    btnCloseMirror: document.getElementById('btnCloseMirror'),
+    btnMirrorPlayModel: document.getElementById('btnMirrorPlayModel'),
+    btnMirrorRecord: document.getElementById('btnMirrorRecord'),
+    mirrorPlaybackBox: document.getElementById('mirrorPlaybackBox'),
+    btnMirrorPlayMine: document.getElementById('btnMirrorPlayMine'),
+    mirrorFeedback: document.getElementById('mirrorFeedback')
+  };
+
+  // --- Storage helpers (append-only safe merge) ---
+  function loadSave() {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return cloneDefault();
+      const parsed = JSON.parse(raw);
+      return mergeSave(parsed);
+    } catch (e) {
+      return cloneDefault();
+    }
+  }
+
+  function cloneDefault() {
+    return JSON.parse(JSON.stringify(DEFAULT_SAVE));
+  }
+
+  function mergeSave(raw) {
+    const base = cloneDefault();
+    if (!raw || typeof raw !== 'object') return base;
+    Object.keys(base).forEach((k) => {
+      if (raw[k] !== undefined && raw[k] !== null) {
+        if (k === 'wordMemory' && typeof raw[k] === 'object') {
+          base.wordMemory = raw[k];
+        } else if (k === 'scenarioTurnMap' && typeof raw[k] === 'object') {
+          base.scenarioTurnMap = raw[k];
+        } else if (k === 'chatHistory' && Array.isArray(raw[k])) {
+          base.chatHistory = raw[k].slice(-80);
+        } else {
+          base[k] = raw[k];
+        }
+      }
+    });
+    return base;
+  }
+
+  function persistSave(showNotice) {
+    state.lastSavedAt = new Date().toISOString();
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(state));
+      updateSaveTimeLabel();
+      if (showNotice) showToast('✅ 進度已存檔於手機本機');
+    } catch (e) {
+      if (showNotice) showToast('⚠️ 存檔失敗，請改用「匯出備份」');
+    }
+  }
+
+  function updateSaveTimeLabel() {
+    if (!state.lastSavedAt) {
+      el.saveTimeInfo.textContent = '上次自動存檔：尚未紀錄';
+      return;
+    }
+    const d = new Date(state.lastSavedAt);
+    const fmt = d.toLocaleString('zh-TW', {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+    el.saveTimeInfo.textContent = `上次自動存檔：${fmt}`;
+  }
+
+  // --- Toast ---
+  let toastTimer = null;
+  function showToast(msg, duration = 2600) {
+    el.toast.textContent = msg;
+    el.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.toast.classList.remove('show');
+    }, duration);
+  }
+
+  // --- Network & Mode Indicator ---
+  function evaluateBaselineMode() {
+    const canTryAI = navigator.onLine && Boolean((state.apiKey || '').trim());
+    setMode(canTryAI ? 'online' : 'offline');
+  }
+
+  function setMode(mode, customText) {
+    currentMode = mode;
+    el.modePill.classList.remove('mode-online', 'mode-offline', 'mode-switching');
+    if (mode === 'online') {
+      el.modePill.classList.add('mode-online');
+      el.modeText.textContent = customText || 'AI 即時外師';
+    } else if (mode === 'switching') {
+      el.modePill.classList.add('mode-switching');
+      el.modeText.textContent = customText || '自動切換中…';
+    } else {
+      el.modePill.classList.add('mode-offline');
+      el.modeText.textContent = customText || (state.apiKey ? '離線守護中' : '離線情境版');
+    }
+  }
+
+  window.addEventListener('online', () => {
+    evaluateBaselineMode();
+    if (state.apiKey) {
+      showToast('📶 網路已恢復！下一句自動接回 AI 外師');
+    }
+  });
+
+  window.addEventListener('offline', () => {
+    setMode('offline', '離線守護中');
+    showToast('🚇 訊號中斷，已自動切為離線守護模式');
+  });
+
+  // --- Speech Synthesis (TTS) ---
+  function loadVoices() {
+    if (!('speechSynthesis' in window)) return;
+    const all = window.speechSynthesis.getVoices() || [];
+    englishVoices = all.filter((v) => /^en(-|_)/i.test(v.lang));
+  }
+
+  if ('speechSynthesis' in window) {
+    loadVoices();
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+  }
+
+  function pickEnglishVoice() {
+    if (!englishVoices.length) loadVoices();
+    const preferred = [
+      (v) => /Samantha|Ava|Allison|Karen|Moira|Siri/i.test(v.name),
+      (v) => v.lang === 'en-US',
+      (v) => v.lang === 'en-PH',
+      (v) => v.lang === 'en-GB'
+    ];
+    for (const fn of preferred) {
+      const hit = englishVoices.find(fn);
+      if (hit) return hit;
+    }
+    return englishVoices[0] || null;
+  }
+
+  function speakText(text, rateOverride) {
+    if (!('speechSynthesis' in window) || !text) {
+      showToast('此瀏覽器暫不支援語音朗讀');
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'en-US';
+      const voice = pickEnglishVoice();
+      if (voice) utter.voice = voice;
+      utter.rate = rateOverride || Number(state.speechRate) || 0.88;
+      utter.pitch = 1.0;
+      window.speechSynthesis.speak(utter);
+    } catch (e) {
+      showToast('無法播放語音，請確認手機未切靜音');
+    }
+  }
+
+  // --- Stealth i+1 Word Memory Engine ---
+  function getWordBank() {
+    return Array.isArray(window.ARES_WORD_BANK) ? window.ARES_WORD_BANK : [];
+  }
+
+  function lookupWordMeta(word) {
+    const clean = (word || '').toLowerCase().trim();
+    return (
+      getWordBank().find((w) => w.word.toLowerCase() === clean) ||
+      state.wordMemory[clean] ||
+      null
+    );
+  }
+
+  function ensureWordEntry(wordObj) {
+    const key = (wordObj.word || '').toLowerCase().trim();
+    if (!key) return null;
+    if (!state.wordMemory[key]) {
+      state.wordMemory[key] = {
+        word: wordObj.word,
+        simple: wordObj.simple || '',
+        zh: wordObj.zh || '',
+        tip: wordObj.tip || '',
+        level: wordObj.level || LEVELS[state.adaptiveLevelIdx] || 'A1+',
+        seenCount: 0,
+        helpCount: 0,
+        usedCount: 0,
+        nextReviewTurn: state.totalTurns + 2
+      };
+    } else {
+      // Fill missing metadata safely
+      const entry = state.wordMemory[key];
+      if (!entry.simple && wordObj.simple) entry.simple = wordObj.simple;
+      if (!entry.zh && wordObj.zh) entry.zh = wordObj.zh;
+      if (!entry.tip && wordObj.tip) entry.tip = wordObj.tip;
+    }
+    return state.wordMemory[key];
+  }
+
+  function recordWordsSeen(words) {
+    (words || []).forEach((w) => {
+      if (typeof w === 'string') {
+        const meta = lookupWordMeta(w) || { word: w };
+        const entry = ensureWordEntry(meta);
+        if (entry) {
+          entry.seenCount += 1;
+          entry.nextReviewTurn = state.totalTurns + Math.min(8, 2 + entry.seenCount);
+        }
+      } else if (w && w.word) {
+        const entry = ensureWordEntry(w);
+        if (entry) {
+          entry.seenCount += 1;
+          entry.nextReviewTurn = state.totalTurns + Math.min(8, 2 + entry.seenCount);
+        }
+      }
+    });
+    updateHeaderUI();
+  }
+
+  function recordWordsUsedFromText(text) {
+    const lower = (text || '').toLowerCase();
+    Object.keys(state.wordMemory).forEach((key) => {
+      if (lower.includes(key)) {
+        state.wordMemory[key].usedCount += 1;
+      }
+    });
+  }
+
+  function recordWordsHelped(words) {
+    (words || []).forEach((w) => {
+      const key = (typeof w === 'string' ? w : w.word || '').toLowerCase().trim();
+      if (!key) return;
+      const meta = lookupWordMeta(key) || { word: key };
+      const entry = ensureWordEntry(meta);
+      if (entry) {
+        entry.helpCount += 1;
+        entry.nextReviewTurn = state.totalTurns + 2; // sneak back sooner!
+      }
+    });
+  }
+
+  function getWordStage(entry) {
+    if (entry.helpCount > 0 && entry.usedCount === 0 && entry.seenCount < 4) {
+      return 'struggling';
+    }
+    if (entry.usedCount >= 1 || entry.seenCount >= 4) {
+      return 'mastered';
+    }
+    return 'learning';
+  }
+
+  function pickStealthTargets() {
+    const overdue = Object.values(state.wordMemory)
+      .filter((w) => w.helpCount > 0 && w.nextReviewTurn <= state.totalTurns)
+      .slice(0, 2);
+    if (overdue.length >= 2) return overdue.map((w) => w.word);
+
+    const bank = getWordBank();
+    const currentLevel = LEVELS[state.adaptiveLevelIdx] || 'A1+';
+    const nextLevel = LEVELS[Math.min(LEVELS.length - 1, state.adaptiveLevelIdx + 1)];
+    const wantPush = state.comfortStreak >= 2;
+    const targetLevels = wantPush ? [currentLevel, nextLevel] : [currentLevel];
+
+    const unseen = bank.filter(
+      (b) => targetLevels.includes(b.level) && !state.wordMemory[b.word.toLowerCase()]
+    );
+    const chosen = overdue.map((w) => w.word);
+    if (unseen.length > 0) {
+      const pick = unseen[Math.floor(Math.random() * unseen.length)];
+      chosen.push(pick.word);
+    }
+    return chosen.slice(0, 2);
+  }
+
+  function maybeLevelUp() {
+    if (state.comfortStreak > 0 && state.comfortStreak % 6 === 0) {
+      if (state.adaptiveLevelIdx < LEVELS.length - 1) {
+        state.adaptiveLevelIdx += 1;
+        const newLvl = LEVELS[state.adaptiveLevelIdx];
+        addSystemNote(`✨ 太棒了！你最近都沒卡住，${state.tutorName} 外師已悄悄幫你微調到 ${newLvl} 難度`);
+      }
+    }
+  }
+
+  // --- Scenario Helpers ---
+  function getScenario(id) {
+    const list = window.ARES_SCENARIOS || [];
+    return list.find((s) => s.id === id) || list[0];
+  }
+
+  function updateHeaderUI() {
+    const scenario = getScenario(state.currentScenarioId);
+    const name = (state.tutorName || 'Ares').trim();
+    el.tutorNameLabel.textContent = `${name} 外師`;
+    el.tutorAvatar.textContent = name.charAt(0).toUpperCase() || 'A';
+    el.levelBadge.textContent = LEVELS[state.adaptiveLevelIdx] || 'A1+';
+    el.scenarioTag.textContent = scenario ? scenario.title : '自由對話';
+
+    const count = Object.keys(state.wordMemory).length;
+    el.wordCountBadge.textContent = count > 99 ? '99+' : String(count);
+
+    const progressPct = Math.min(100, ((state.comfortStreak % 6) / 6) * 100 || 8);
+    el.ribbonText.textContent = `已自然聊了 ${state.totalTurns} 回合 · 連續順暢 ${state.comfortStreak} 次`;
+    el.progressFill.style.width = `${progressPct}%`;
+  }
+
+  // --- Message Rendering ---
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function highlightFocusWords(text, focusWords) {
+    let html = escapeHtml(text);
+    const list = (focusWords || [])
+      .map((w) => (typeof w === 'string' ? w : w.word))
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+
+    list.forEach((word) => {
+      const escapedWord = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`\\b(${escapedWord})\\b`, 'i');
+      html = html.replace(
+        re,
+        `<span class="stealth-word" data-word="${escapeHtml(word)}">$1</span>`
+      );
+    });
+    return html;
+  }
+
+  function renderAllMessages() {
+    el.chatArea.innerHTML = '';
+    state.chatHistory.forEach((msg, idx) => {
+      appendMessageDOM(msg, idx);
+    });
+    scrollToBottom();
+  }
+
+  function scrollToBottom() {
+    requestAnimationFrame(() => {
+      el.chatArea.scrollTop = el.chatArea.scrollHeight;
+    });
+  }
+
+  function appendMessageDOM(msg, idx) {
+    const row = document.createElement('div');
+    if (msg.role === 'system') {
+      row.className = 'msg-row system';
+      row.innerHTML = `<div class="system-note">${escapeHtml(msg.text)}</div>`;
+      el.chatArea.appendChild(row);
+      return;
+    }
+
+    row.className = `msg-row ${msg.role}`;
+    if (msg.role === 'user') {
+      const icon = msg.viaAudio ? '🎙️ ' : '';
+      row.innerHTML = `
+        <div class="bubble">${icon}${escapeHtml(msg.text)}</div>
+        ${msg.sourceNote ? `<div class="msg-meta">${escapeHtml(msg.sourceNote)}</div>` : ''}
+      `;
+      el.chatArea.appendChild(row);
+      return;
+    }
+
+    // Tutor bubble with Three-Step Paraphrase Ladder & Pronunciation Card
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+
+    const textDiv = document.createElement('div');
+    textDiv.innerHTML = highlightFocusWords(msg.reply, msg.focusWords);
+    bubble.appendChild(textDiv);
+
+    // Clickable highlighted stealth words
+    textDiv.querySelectorAll('.stealth-word').forEach((span) => {
+      span.addEventListener('click', () => {
+        const w = span.getAttribute('data-word');
+        const meta = lookupWordMeta(w);
+        if (meta) {
+          showToast(`💡 ${meta.word}：${meta.zh || meta.simple}`, 3500);
+        } else {
+          showToast(`💡 新字：${w}`, 2200);
+        }
+      });
+    });
+
+    // Helper boxes (simple / zh)
+    const simpleBox = document.createElement('div');
+    simpleBox.className = `helper-box simple ${msg.showSimple ? '' : 'hidden'}`;
+    simpleBox.innerHTML = `
+      <div class="helper-label">
+        <span>💡 更簡單的英文說法</span>
+        <button class="mini-listen-btn" type="button">🔊 聽</button>
+      </div>
+      <div>${escapeHtml(msg.simpleExplain || 'Let me say it in an easier way. Please ask me one small word!')}</div>
+    `;
+    simpleBox.querySelector('.mini-listen-btn').addEventListener('click', () => {
+      speakText(msg.simpleExplain, 0.8);
+    });
+
+    const zhBox = document.createElement('div');
+    zhBox.className = `helper-box zh ${msg.showZh ? '' : 'hidden'}`;
+    zhBox.innerHTML = `
+      <div class="helper-label"><span>🀄 中文提示（之後會再偷偷出現幫你記）</span></div>
+      <div>${escapeHtml(msg.zhHint || '試著抓關鍵字就好，不用每個字都翻成中文。')}</div>
+    `;
+
+    // Three-step ladder buttons
+    const ladder = document.createElement('div');
+    ladder.className = 'ladder-actions';
+    ladder.innerHTML = `
+      <button class="ladder-btn" data-action="play" type="button">🔊 聽</button>
+      <button class="ladder-btn" data-action="slow" type="button">🐢 慢速</button>
+      <button class="ladder-btn ${msg.showSimple ? 'active' : ''}" data-action="simple" type="button">💡 換簡單說法</button>
+      <button class="ladder-btn zh-btn ${msg.showZh ? 'active' : ''}" data-action="zh" type="button">🀄 中文提示</button>
+    `;
+
+    ladder.querySelector('[data-action="play"]').addEventListener('click', () => speakText(msg.reply));
+    ladder.querySelector('[data-action="slow"]').addEventListener('click', () => speakText(msg.reply, 0.72));
+    ladder.querySelector('[data-action="simple"]').addEventListener('click', (e) => {
+      msg.showSimple = !msg.showSimple;
+      simpleBox.classList.toggle('hidden', !msg.showSimple);
+      e.currentTarget.classList.toggle('active', msg.showSimple);
+      persistSave(false);
+    });
+    ladder.querySelector('[data-action="zh"]').addEventListener('click', (e) => {
+      const opening = !msg.showZh;
+      msg.showZh = opening;
+      zhBox.classList.toggle('hidden', !msg.showZh);
+      e.currentTarget.classList.toggle('active', msg.showZh);
+      if (opening && !msg.helpedTracked) {
+        msg.helpedTracked = true;
+        state.comfortStreak = 0; // reset gentle streak when needing Chinese
+        recordWordsHelped(msg.focusWords);
+        updateHeaderUI();
+      }
+      persistSave(false);
+    });
+
+    bubble.appendChild(ladder);
+    bubble.appendChild(simpleBox);
+    bubble.appendChild(zhBox);
+
+    // Optional gentle pronunciation coaching card (at most 1 key word)
+    if (msg.pronounce && msg.pronounce.word) {
+      const pCard = document.createElement('div');
+      pCard.className = 'pronounce-card';
+      pCard.innerHTML = `
+        <div class="pronounce-top">
+          <span>👄 發音小加油（不急，順便學）</span>
+          <span class="pronounce-word">${escapeHtml(msg.pronounce.word)}</span>
+        </div>
+        <div>${escapeHtml(msg.pronounce.tip || '聽慢速示範一次，嘴型放鬆就好！')}</div>
+        <div class="pronounce-btns">
+          <button class="p-btn" data-p="listen" type="button">🔊 慢速示範</button>
+          <button class="p-btn" data-p="mirror" type="button">🎙️ 我試唸一次</button>
+        </div>
+      `;
+      pCard.querySelector('[data-p="listen"]').addEventListener('click', () => {
+        speakText(msg.pronounce.word, 0.72);
+      });
+      pCard.querySelector('[data-p="mirror"]').addEventListener('click', () => {
+        openMirrorModal(msg.pronounce.word, msg.pronounce.tip);
+      });
+      bubble.appendChild(pCard);
+    }
+
+    row.appendChild(bubble);
+
+    const meta = document.createElement('div');
+    meta.className = 'msg-meta';
+    meta.textContent = msg.source === 'ai' ? 'AI 即時外師' : '離線守護引擎';
+    row.appendChild(meta);
+
+    el.chatArea.appendChild(row);
+  }
+
+  function addSystemNote(text) {
+    const msg = { role: 'system', text };
+    state.chatHistory.push(msg);
+    appendMessageDOM(msg, state.chatHistory.length - 1);
+    scrollToBottom();
+  }
+
+  function showTypingBubble() {
+    removeTypingBubble();
+    const row = document.createElement('div');
+    row.className = 'msg-row tutor';
+    row.id = 'typingRow';
+    row.innerHTML = `
+      <div class="bubble">
+        <div class="typing-dots"><span></span><span></span><span></span></div>
+      </div>
+    `;
+    el.chatArea.appendChild(row);
+    scrollToBottom();
+  }
+
+  function removeTypingBubble() {
+    const node = document.getElementById('typingRow');
+    if (node) node.remove();
+  }
+
+  // --- Quick Reply & Survival Chips ---
+  function renderChips(suggestedChips) {
+    el.chipStrip.innerHTML = '';
+    const survival = (window.ARES_SURVIVAL_PHRASES || []).slice(0, 2);
+    const items = [];
+
+    (suggestedChips || []).slice(0, 3).forEach((text) => {
+      items.push({ text, survival: false });
+    });
+    survival.forEach((s) => {
+      items.push({ text: s.en, zh: s.zh, survival: true });
+    });
+
+    items.forEach((item) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `quick-chip ${item.survival ? 'survival' : ''}`;
+      btn.textContent = item.survival ? `🆘 ${item.text}` : item.text;
+      if (item.zh) btn.title = item.zh;
+      btn.addEventListener('click', () => {
+        if (isBusy) return;
+        sendUserText(item.text);
+      });
+      el.chipStrip.appendChild(btn);
+    });
+  }
+
+  // --- Scenario Initialization ---
+  function startScenario(scenarioId, forceFresh) {
+    state.currentScenarioId = scenarioId;
+    const scenario = getScenario(scenarioId);
+    if (!scenario) return;
+
+    if (forceFresh) {
+      state.scenarioTurnMap[scenarioId] = 0;
+      addSystemNote(`—— 開始練習：${scenario.icon} ${scenario.title} ——`);
+    }
+
+    const firstTurn = scenario.turns[0];
+    state.scenarioTurnMap[scenarioId] = 1;
+
+    if (firstTurn) {
+      const tutorMsg = {
+        role: 'tutor',
+        reply: firstTurn.reply,
+        simpleExplain: firstTurn.simpleExplain,
+        zhHint: firstTurn.zhHint,
+        focusWords: firstTurn.focusWords || [],
+        pronounce: firstTurn.pronounce || null,
+        source: 'offline',
+        showSimple: false,
+        showZh: false
+      };
+      state.chatHistory.push(tutorMsg);
+      recordWordsSeen(tutorMsg.focusWords);
+      appendMessageDOM(tutorMsg, state.chatHistory.length - 1);
+      renderChips(firstTurn.chips);
+      scrollToBottom();
+    }
+
+    updateHeaderUI();
+    persistSave(false);
+  }
+
+  // --- Offline Adaptive Tutor Engine ---
+  function buildOfflineReply(userText) {
+    const scenario = getScenario(state.currentScenarioId);
+    const lower = (userText || '').toLowerCase();
+
+    // Handle survival phrase politely without advancing turn
+    if (lower.includes('simpler way') || lower.includes('slower') || lower.includes('explain it simply')) {
+      const lastTutor = [...state.chatHistory].reverse().find((m) => m.role === 'tutor');
+      const targetSimple = lastTutor ? lastTutor.simpleExplain : 'No problem! I will speak slowly and use easy words.';
+      return {
+        reply: `Of course! Let me say it more simply: ${targetSimple}`,
+        simpleExplain: 'Sure! Easy words only. Take your time and answer in a short sentence!',
+        zhHint: '當然沒問題！我用更簡單的話再講一次。不用急，用短句子回答就好！',
+        focusWords: ['explain'],
+        pronounce: { word: 'simply', tip: '重音在前面 SIM-plee，結尾像輕輕的「普利」' },
+        chips: ['Oh, I got it now!', 'Thank you, can we continue?', 'Can you give one example?'],
+        source: 'offline'
+      };
+    }
+
+    const nextIdx = state.scenarioTurnMap[scenario.id] || 1;
+    if (nextIdx < scenario.turns.length) {
+      const turn = scenario.turns[nextIdx];
+      state.scenarioTurnMap[scenario.id] = nextIdx + 1;
+      return {
+        reply: turn.reply,
+        simpleExplain: turn.simpleExplain,
+        zhHint: turn.zhHint,
+        focusWords: turn.focusWords || [],
+        pronounce: turn.pronounce || null,
+        chips: turn.chips || [],
+        source: 'offline'
+      };
+    }
+
+    // Scenario finished -> weave a stealth i+1 review word naturally!
+    const stealth = pickStealthTargets();
+    const targetWord = stealth[0] || 'actually';
+    const meta = lookupWordMeta(targetWord) || {
+      word: targetWord,
+      simple: 'a very useful everyday English word',
+      zh: '常用實用字',
+      tip: '放鬆慢慢唸一次就很清楚！'
+    };
+    state.scenarioTurnMap[scenario.id] = 0;
+
+    return {
+      reply: `Great job finishing this round! By the way, try using "${meta.word}" next time. It means "${meta.simple}". Ready for a new topic?`,
+      simpleExplain: `You finished! New word: "${meta.word}" = ${meta.simple}. Want to try another topic?`,
+      zhHint: `這回合完成囉！順便悄悄學一個新字：「${meta.word}」（${meta.zh || meta.simple}）。要繼續換個情境聊聊嗎？`,
+      focusWords: [meta.word],
+      pronounce: {
+        word: meta.word,
+        tip: meta.tip || '先按慢速示範聽一次，再跟著唸就好'
+      },
+      chips: ['Yes! Let us practice again.', 'Can you use that word in a sentence?', 'Let me try another scenario!'],
+      source: 'offline'
+    };
+  }
+
+  // --- Online Gemini AI 1-on-1 Tutor Engine ---
+  function buildGeminiSystemPrompt() {
+    const scenario = getScenario(state.currentScenarioId);
+    const level = LEVELS[state.adaptiveLevelIdx] || 'A1+';
+    const stealthTargets = pickStealthTargets();
+    const struggled = Object.values(state.wordMemory)
+      .filter((w) => w.helpCount > 0)
+      .slice(0, 5)
+      .map((w) => w.word);
+
+    const styleMap = {
+      warm: 'warm, patient, slow-paced like a kind 1-on-1 teacher in the Philippines',
+      cheerful: 'energetic, encouraging, praising every brave attempt',
+      practical: 'practical, focused on real adult life and workplace communication'
+    };
+
+    return `You are "${state.tutorName || 'Ares'}", a ${styleMap[state.tutorStyle] || styleMap.warm}.
+The learner is a Taiwanese adult who started from zero English, studied 1-on-1 in the Philippines for 6 months, dares to speak simple sentences, and DOES NOT want rote memorization.
+Current learner level: ${level}.
+Active topic: ${scenario ? scenario.title : 'Daily conversation'}.
+Stealth i+1 target words to weave naturally (1 word max if it fits naturally): ${stealthTargets.join(', ') || 'none'}.
+Words learner previously struggled with (re-introduce gently in simple context if natural): ${struggled.join(', ') || 'none'}.
+
+Rules:
+1. Keep "reply" SHORT (1-2 natural spoken sentences, easy to listen to).
+2. Always respond to what the learner MEANT first, even if they mix a little Chinese or make grammar mistakes.
+3. "simpleExplain" must paraphrase your reply in even simpler A1/A2 English (English-to-English, NOT Chinese!).
+4. "zhHint" is a concise Traditional Chinese (Taiwan phrasing) hint only as a last resort.
+5. "focusWords" lists 0-2 useful words/phrases from your reply, as objects: {word, simple, zh, tip}.
+6. "pronounce" is OPTIONAL: only when audio was sent OR a key word in this reply is tricky for Taiwanese learners. Give at most ONE word with a gentle plain-Chinese mouth/tongue tip (NO IPA or KK phonetics!).
+7. "chips" provides 3 short natural reply suggestions the learner can tap.
+8. If audio is provided, set "transcript" to what the learner said (keeping imperfect English/mixed Chinese honestly).
+
+Return STRICT JSON only (no markdown fences):
+{
+  "transcript": "",
+  "reply": "...",
+  "simpleExplain": "...",
+  "zhHint": "...",
+  "focusWords": [{"word": "...", "simple": "...", "zh": "...", "tip": "..."}],
+  "pronounce": {"word": "...", "tip": "..."},
+  "chips": ["...", "...", "..."]
+}`;
+  }
+
+  function extractJson(text) {
+    if (!text) throw new Error('Empty AI response');
+    const cleaned = text.trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start === -1 || end === -1) throw new Error('No JSON object found');
+    return JSON.parse(cleaned.slice(start, end + 1));
+  }
+
+  async function callGeminiTutor({ text, audioBase64, audioMime }) {
+    const apiKey = (state.apiKey || '').trim();
+    const model = state.model || 'gemini-2.5-flash';
+    if (!apiKey || !navigator.onLine) {
+      throw new Error('offline');
+    }
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const recent = state.chatHistory
+      .filter((m) => m.role === 'user' || m.role === 'tutor')
+      .slice(-8)
+      .map((m) => ({
+        role: m.role === 'tutor' ? 'model' : 'user',
+        parts: [{ text: m.role === 'tutor' ? m.reply : m.text }]
+      }));
+
+    const userParts = [];
+    if (audioBase64 && audioMime) {
+      userParts.push({
+        inlineData: {
+          mimeType: audioMime,
+          data: audioBase64
+        }
+      });
+      userParts.push({
+        text: 'Please listen to this learner audio carefully. Respond naturally in character, transcribe honestly in "transcript", and optionally give ONE gentle pronunciation tip in plain Traditional Chinese.'
+      });
+    } else {
+      userParts.push({ text: text || '' });
+    }
+
+    const body = {
+      systemInstruction: {
+        parts: [{ text: buildGeminiSystemPrompt() }]
+      },
+      contents: [...recent, { role: 'user', parts: userParts }],
+      generationConfig: {
+        temperature: 0.7,
+        maxOutputTokens: 450,
+        responseMimeType: 'application/json'
+      }
+    };
+
+    const controller = new AbortController();
+    const timeoutMs = audioBase64 ? API_AUDIO_TIMEOUT_MS : API_TEXT_TIMEOUT_MS;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const parsed = extractJson(rawText);
+      return { ...parsed, source: 'ai' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // --- Unified Turn Orchestrator (Auto Online ↔ Offline) ---
+  async function handleTurn({ text, audioBase64, audioMime, viaAudio }) {
+    if (isBusy) return;
+    isBusy = true;
+    el.btnSend.disabled = true;
+
+    const userMsg = {
+      role: 'user',
+      text: viaAudio ? '（語音訊息，分析發音中…）' : text,
+      viaAudio: Boolean(viaAudio)
+    };
+    state.chatHistory.push(userMsg);
+    const userRowIdx = state.chatHistory.length - 1;
+    appendMessageDOM(userMsg, userRowIdx);
+    scrollToBottom();
+    showTypingBubble();
+
+    let result = null;
+    const canTryAI = navigator.onLine && Boolean((state.apiKey || '').trim());
+
+    if (canTryAI) {
+      setMode('switching', 'AI 思考中…');
+      try {
+        result = await callGeminiTutor({ text, audioBase64, audioMime });
+        setMode('online', 'AI 即時外師');
+      } catch (err) {
+        setMode('offline', '已自動切離線');
+        showToast('📶 訊號不穩，已無感切換離線外師不中斷', 2800);
+        if (viaAudio) {
+          // Offline fallback cannot inspect waveform
+          result = {
+            reply: 'Sorry, my signal dropped for a second! I saved your turn — try typing or tap a quick phrase below so we keep going!',
+            simpleExplain: 'No internet right now. Let us keep talking with the buttons below!',
+            zhHint: '剛剛網路剛好斷一下，離線無法辨識這段錄音；你可以先點下方快速回覆繼續練，或按發音卡片的「我試唸一次」聽自己聲音！',
+            focusWords: ['no rush'],
+            pronounce: null,
+            chips: ['Let us keep practicing!', 'Can we do another line?'],
+            source: 'offline'
+          };
+        } else {
+          result = buildOfflineReply(text);
+        }
+      }
+    } else {
+      setMode('offline');
+      await new Promise((r) => setTimeout(r, 380));
+      result = buildOfflineReply(text);
+    }
+
+    // Update audio transcript if Gemini returned one
+    if (viaAudio && result.transcript) {
+      userMsg.text = result.transcript;
+      userMsg.sourceNote = 'AI 聽懂你的語音';
+      renderAllMessages();
+    } else if (viaAudio && result.source === 'offline') {
+      userMsg.text = '（語音錄製完成・離線中）';
+      renderAllMessages();
+    } else {
+      recordWordsUsedFromText(userMsg.text);
+    }
+
+    removeTypingBubble();
+
+    state.totalTurns += 1;
+    state.comfortStreak += 1;
+    maybeLevelUp();
+
+    const tutorMsg = {
+      role: 'tutor',
+      reply: result.reply || 'Tell me a little more!',
+      simpleExplain: result.simpleExplain || result.reply || '',
+      zhHint: result.zhHint || '',
+      focusWords: Array.isArray(result.focusWords) ? result.focusWords : [],
+      pronounce: result.pronounce && result.pronounce.word ? result.pronounce : null,
+      source: result.source || 'offline',
+      showSimple: false,
+      showZh: false
+    };
+
+    state.chatHistory.push(tutorMsg);
+    recordWordsSeen(tutorMsg.focusWords);
+    appendMessageDOM(tutorMsg, state.chatHistory.length - 1);
+    renderChips(result.chips);
+    updateHeaderUI();
+    persistSave(false);
+    scrollToBottom();
+
+    isBusy = false;
+    el.btnSend.disabled = false;
+  }
+
+  function sendUserText(raw) {
+    const text = (raw || '').trim();
+    if (!text) return;
+    el.msgInput.value = '';
+    el.msgInput.style.height = 'auto';
+    handleTurn({ text, viaAudio: false });
+  }
+
+  // --- Audio Recording (iPhone Safari safe MIME detection) ---
+  function pickSupportedAudioMime() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    const candidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
+    for (const mime of candidates) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(mime)) {
+        return mime;
+      }
+    }
+    return '';
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = String(reader.result || '');
+        const comma = res.indexOf(',');
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function startChatRecording() {
+    if (isBusy) return;
+
+    // If offline or no API key, guide user to self-mirror playback right away
+    if (!navigator.onLine || !(state.apiKey || '').trim()) {
+      const lastTutor = [...state.chatHistory].reverse().find((m) => m.role === 'tutor');
+      const word = lastTutor?.pronounce?.word || 'available';
+      const tip = lastTutor?.pronounce?.tip || '目前是離線模式，可以先錄音聽自己的聲音跟外師示範比對！填入 Gemini API Key 後連網時，AI 就能直接聽你的發音並糾正嘴型。';
+      openMirrorModal(word, tip);
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('此瀏覽器不支援錄音（iPhone 請用 HTTPS 網址開啟）');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = pickSupportedAudioMime();
+      mediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      audioChunks = [];
+      recordCanceled = false;
+      recordSeconds = 0;
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) audioChunks.push(e.data);
+      };
+
+      mediaRecorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        clearInterval(recordTimer);
+        el.recordingBar.classList.add('hidden');
+        el.inputRow.classList.remove('hidden');
+
+        if (recordCanceled || audioChunks.length === 0) return;
+        const actualMime = mediaRecorder.mimeType || mime || 'audio/mp4';
+        const blob = new Blob(audioChunks, { type: actualMime });
+        const base64 = await blobToBase64(blob);
+        handleTurn({ audioBase64: base64, audioMime: actualMime, viaAudio: true });
+      };
+
+      mediaRecorder.start();
+      el.inputRow.classList.add('hidden');
+      el.recordingBar.classList.remove('hidden');
+      el.recLabel.textContent = '正在聽你說英文… 0:00';
+      recordTimer = setInterval(() => {
+        recordSeconds += 1;
+        const m = Math.floor(recordSeconds / 60);
+        const s = String(recordSeconds % 60).padStart(2, '0');
+        el.recLabel.textContent = `正在聽你說英文… ${m}:${s}`;
+        if (recordSeconds >= 30) {
+          stopChatRecording(false);
+        }
+      }, 1000);
+    } catch (e) {
+      showToast('無法開啟麥克風，請允許 Safari 麥克風權限');
+    }
+  }
+
+  function stopChatRecording(cancel) {
+    recordCanceled = Boolean(cancel);
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+      mediaRecorder.stop();
+    } else {
+      clearInterval(recordTimer);
+      el.recordingBar.classList.add('hidden');
+      el.inputRow.classList.remove('hidden');
+    }
+  }
+
+  // --- Mirror Self-Playback Modal (Works 100% Offline!) ---
+  function openMirrorModal(word, tip) {
+    activeMirrorWord = word;
+    el.mirrorWord.textContent = word;
+    el.mirrorTip.textContent = tip || '先按慢速示範聽一次，放鬆嘴型跟著唸！';
+    el.mirrorPlaybackBox.classList.add('hidden');
+    el.btnMirrorRecord.textContent = '🎙️ 錄下我的聲音';
+    el.mirrorModal.classList.remove('hidden');
+  }
+
+  function closeMirrorModal() {
+    el.mirrorModal.classList.add('hidden');
+    if (mirrorRecorder && mirrorRecorder.state !== 'inactive') {
+      mirrorRecorder.stop();
+    }
+  }
+
+  async function toggleMirrorRecord() {
+    if (mirrorRecorder && mirrorRecorder.state === 'recording') {
+      mirrorRecorder.stop();
+      el.btnMirrorRecord.textContent = '🎙️ 再錄一次';
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('請使用 HTTPS 網址並允許麥克風權限');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = pickSupportedAudioMime();
+      mirrorRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      mirrorChunks = [];
+
+      mirrorRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) mirrorChunks.push(e.data);
+      };
+
+      mirrorRecorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (mirrorChunks.length === 0) return;
+        if (mirrorAudioUrl) URL.revokeObjectURL(mirrorAudioUrl);
+        const blob = new Blob(mirrorChunks, { type: mirrorRecorder.mimeType || mime || 'audio/mp4' });
+        mirrorAudioUrl = URL.createObjectURL(blob);
+        el.mirrorPlaybackBox.classList.remove('hidden');
+        el.btnMirrorRecord.textContent = '🎙️ 再錄一次';
+      };
+
+      mirrorRecorder.start();
+      el.btnMirrorRecord.textContent = '⏹️ 唸好了（點我停止）';
+    } catch (e) {
+      showToast('無法開啟麥克風，請檢查權限');
+    }
+  }
+
+  // --- Sheets ---
+  function openSheet(sheetEl) {
+    closeAllSheets();
+    el.sheetBackdrop.classList.remove('hidden');
+    sheetEl.classList.remove('hidden');
+  }
+
+  function closeAllSheets() {
+    el.sheetBackdrop.classList.add('hidden');
+    [el.sheetScenarios, el.sheetWords, el.sheetSettings].forEach((s) => s.classList.add('hidden'));
+  }
+
+  function renderScenarioSheet() {
+    const list = window.ARES_SCENARIOS || [];
+    el.scenarioList.innerHTML = '';
+    list.forEach((s) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `scenario-card ${s.id === state.currentScenarioId ? 'active' : ''}`;
+      btn.innerHTML = `
+        <div class="scenario-icon">${s.icon}</div>
+        <div class="scenario-info">
+          <div class="scenario-title">${escapeHtml(s.title)}</div>
+          <div class="scenario-sub">${escapeHtml(s.subtitle)}</div>
+        </div>
+        <div class="scenario-lvl">${escapeHtml(s.level)}</div>
+      `;
+      btn.addEventListener('click', () => {
+        closeAllSheets();
+        startScenario(s.id, true);
+      });
+      el.scenarioList.appendChild(btn);
+    });
+  }
+
+  function renderWordGarden() {
+    const entries = Object.values(state.wordMemory);
+    const struggling = entries.filter((w) => getWordStage(w) === 'struggling');
+    const learning = entries.filter((w) => getWordStage(w) === 'learning');
+    const mastered = entries.filter((w) => getWordStage(w) === 'mastered');
+
+    el.wordStats.innerHTML = `
+      <div class="stat-box"><div class="stat-num">${struggling.length}</div><div class="stat-label">曾卡住</div></div>
+      <div class="stat-box"><div class="stat-num">${learning.length}</div><div class="stat-label">接觸中</div></div>
+      <div class="stat-box"><div class="stat-num">${mastered.length}</div><div class="stat-label">已吸收</div></div>
+    `;
+
+    let filtered = entries;
+    if (wordFilter === 'struggling') filtered = struggling;
+    if (wordFilter === 'learning') filtered = learning;
+    if (wordFilter === 'mastered') filtered = mastered;
+
+    el.wordList.innerHTML = '';
+    if (filtered.length === 0) {
+      el.wordList.innerHTML = '<p class="sheet-intro" style="text-align:center;margin-top:20px;">這個分類還沒有字，先多跟外師聊幾句吧！</p>';
+      return;
+    }
+
+    const stageLabel = {
+      struggling: '曾卡住・會再出現',
+      learning: '接觸中',
+      mastered: '已自然吸收'
+    };
+
+    filtered.forEach((entry) => {
+      const st = getWordStage(entry);
+      const item = document.createElement('div');
+      item.className = 'word-item';
+      item.innerHTML = `
+        <div class="word-item-top">
+          <span class="word-head">${escapeHtml(entry.word)}</span>
+          <span class="word-stage stage-${st}">${stageLabel[st]}</span>
+        </div>
+        <div class="word-meaning">${escapeHtml(entry.zh || '')} ${entry.simple ? `· <em>${escapeHtml(entry.simple)}</em>` : ''}</div>
+        ${entry.tip ? `<div class="word-tip">👄 ${escapeHtml(entry.tip)}</div>` : ''}
+      `;
+      item.addEventListener('click', () => speakText(entry.word, 0.78));
+      el.wordList.appendChild(item);
+    });
+  }
+
+  function hydrateSettingsSheet() {
+    el.apiKeyInput.value = state.apiKey || '';
+    el.modelSelect.value = state.model || 'gemini-2.5-flash';
+    el.tutorNameInput.value = state.tutorName || 'Ares';
+    el.tutorStyleSelect.value = state.tutorStyle || 'warm';
+    el.speechRateSelect.value = String(state.speechRate || 0.88);
+    el.apiStatusLine.textContent = state.apiKey
+      ? '已儲存金鑰 — 有網路自動使用 AI 外師，斷網自動守護。'
+      : '尚未設定金鑰 — 目前以離線情境引擎守護學習。';
+    updateSaveTimeLabel();
+  }
+
+  async function testGeminiConnection() {
+    const key = el.apiKeyInput.value.trim();
+    const model = el.modelSelect.value;
+    if (!key) {
+      el.apiStatusLine.textContent = '請先貼上 Gemini API Key 再測試。';
+      return;
+    }
+    el.apiStatusLine.textContent = '測試連線中…';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: 'Say hi in 2 words.' }] }] }),
+          signal: controller.signal
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      el.apiStatusLine.textContent = '✅ 連線成功！記得按下方「儲存設定」。';
+    } catch (e) {
+      clearTimeout(timer);
+      el.apiStatusLine.textContent = '⚠️ 連線失敗，請檢查金鑰、模型或網路狀態。';
+    }
+  }
+
+  // --- Backup Export / Import ---
+  function exportSaveFile() {
+    persistSave(false);
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateTag = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `ares-english-backup-${dateTag}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('📦 已匯出備份檔');
+  }
+
+  function handleImportFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        state = mergeSave(parsed);
+        persistSave(false);
+        updateHeaderUI();
+        evaluateBaselineMode();
+        renderAllMessages();
+        hydrateSettingsSheet();
+        showToast('✅ 已成功匯入學習進度！');
+      } catch (e) {
+        showToast('⚠️ 備份檔格式錯誤，無法匯入');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // --- Event Wiring ---
+  el.btnSend.addEventListener('click', () => sendUserText(el.msgInput.value));
+  el.msgInput.addEventListener('input', () => {
+    el.msgInput.style.height = 'auto';
+    el.msgInput.style.height = `${Math.min(el.msgInput.scrollHeight, 112)}px`;
+  });
+  el.msgInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendUserText(el.msgInput.value);
+    }
+  });
+
+  el.btnMic.addEventListener('click', startChatRecording);
+  el.btnCancelRec.addEventListener('click', () => stopChatRecording(true));
+  el.btnStopSendRec.addEventListener('click', () => stopChatRecording(false));
+
+  el.btnScenarios.addEventListener('click', () => {
+    renderScenarioSheet();
+    openSheet(el.sheetScenarios);
+  });
+  el.btnWords.addEventListener('click', () => {
+    renderWordGarden();
+    openSheet(el.sheetWords);
+  });
+  el.btnSettings.addEventListener('click', () => {
+    hydrateSettingsSheet();
+    openSheet(el.sheetSettings);
+  });
+  el.btnQuickRestart.addEventListener('click', () => startScenario(state.currentScenarioId, true));
+
+  el.sheetBackdrop.addEventListener('click', closeAllSheets);
+  document.querySelectorAll('.sheet-close').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-close');
+      if (target) closeAllSheets();
+    });
+  });
+
+  el.wordFilters.querySelectorAll('.filter-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      el.wordFilters.querySelectorAll('.filter-chip').forEach((c) => c.classList.remove('active'));
+      chip.classList.add('active');
+      wordFilter = chip.getAttribute('data-filter') || 'all';
+      renderWordGarden();
+    });
+  });
+
+  el.btnTestApi.addEventListener('click', testGeminiConnection);
+  el.btnSaveSettings.addEventListener('click', () => {
+    state.apiKey = el.apiKeyInput.value.trim();
+    state.model = el.modelSelect.value;
+    state.tutorName = el.tutorNameInput.value.trim() || 'Ares';
+    state.tutorStyle = el.tutorStyleSelect.value;
+    state.speechRate = Number(el.speechRateSelect.value) || 0.88;
+    persistSave(false);
+    updateHeaderUI();
+    evaluateBaselineMode();
+    closeAllSheets();
+    showToast('✅ 設定已儲存');
+  });
+
+  el.btnManualSave.addEventListener('click', () => persistSave(true));
+  el.btnExportSave.addEventListener('click', exportSaveFile);
+  el.btnImportSave.addEventListener('click', () => el.importFileInput.click());
+  el.importFileInput.addEventListener('change', (e) => {
+    handleImportFile(e.target.files?.[0]);
+    e.target.value = '';
+  });
+  el.btnResetSave.addEventListener('click', () => {
+    if (!confirm('確定要清除所有對話與單字紀錄嗎？（建議先匯出備份）')) return;
+    localStorage.removeItem(SAVE_KEY);
+    state = cloneDefault();
+    evaluateBaselineMode();
+    updateHeaderUI();
+    el.chatArea.innerHTML = '';
+    startScenario('daily_chat', true);
+    closeAllSheets();
+    showToast('已重置紀錄');
+  });
+
+  el.btnCloseMirror.addEventListener('click', closeMirrorModal);
+  el.btnMirrorPlayModel.addEventListener('click', () => {
+    if (activeMirrorWord) speakText(activeMirrorWord, 0.72);
+  });
+  el.btnMirrorRecord.addEventListener('click', toggleMirrorRecord);
+  el.btnMirrorPlayMine.addEventListener('click', () => {
+    if (!mirrorAudioUrl) return;
+    const audio = new Audio(mirrorAudioUrl);
+    audio.play().catch(() => showToast('播放失敗，請確認靜音開關'));
+  });
+
+  // Register Service Worker only on HTTP/HTTPS
+  if ('serviceWorker' in navigator && /^https?:$/i.test(location.protocol)) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+
+  // --- Boot ---
+  evaluateBaselineMode();
+  updateHeaderUI();
+
+  if (state.chatHistory.length > 0) {
+    renderAllMessages();
+    const scenario = getScenario(state.currentScenarioId);
+    const lastTurnIdx = Math.max(0, (state.scenarioTurnMap[scenario.id] || 1) - 1);
+    renderChips(scenario.turns[lastTurnIdx]?.chips || []);
+  } else {
+    startScenario(state.currentScenarioId || 'daily_chat', true);
+  }
+})();

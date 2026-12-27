@@ -1,0 +1,20 @@
+{
+  "name": "Ares 的英文老師",
+  "short_name": "Ares 英文",
+  "description": "模擬菲律賓 1 對 1 沉浸式學習的無感雙軌英文外師 PWA（有網 AI 自由聊、離線自動切換不中斷）",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f8f4ed",
+  "theme_color": "#1f5f5b",
+  "lang": "zh-Hant",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#1f5f5b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Ares 英文" />
+  <title>Ares 的英文老師｜無感雙軌 1 對 1 外師</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="tutor-avatar" id="tutorAvatar">A</div>
+        <div class="topbar-meta">
+          <div class="tutor-name-row">
+            <h1 class="tutor-name" id="tutorNameLabel">Ares 外師</h1>
+            <span class="level-badge" id="levelBadge">A1+</span>
+          </div>
+          <div class="status-row">
+            <span class="mode-pill mode-offline" id="modePill" title="自動依網路狀態切換，不需手動開關">
+              <span class="dot"></span>
+              <span id="modeText">離線守護中</span>
+            </span>
+            <span class="scenario-tag" id="scenarioTag">日常閒聊</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btnScenarios" aria-label="情境" title="切換練習情境">
+          <span class="btn-emoji">🗂️</span>
+        </button>
+        <button class="icon-btn" id="btnWords" aria-label="單字花園" title="單字花園（自然吸收紀錄）">
+          <span class="btn-emoji">🌱</span>
+          <span class="mini-count" id="wordCountBadge">0</span>
+        </button>
+        <button class="icon-btn" id="btnSettings" aria-label="設定" title="設定與 API">
+          <span class="btn-emoji">⚙️</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Subtle Progress Ribbon -->
+    <div class="progress-ribbon">
+      <div class="progress-info">
+        <span id="ribbonText">已自然聊了 0 回合 · 連續順暢 0 次</span>
+        <button class="ribbon-link" id="btnQuickRestart">換新回合</button>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill" style="width: 8%"></div>
+      </div>
+    </div>
+
+    <!-- Main Chat Area -->
+    <main class="chat-area" id="chatArea" aria-live="polite"></main>
+
+    <!-- Toast Banner -->
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <!-- Bottom Composer Dock -->
+    <footer class="composer-dock">
+      <!-- Quick Reply & Survival Chips -->
+      <div class="chip-strip" id="chipStrip"></div>
+
+      <!-- Recording Bar (visible while recording) -->
+      <div class="recording-bar hidden" id="recordingBar">
+        <span class="rec-dot"></span>
+        <span class="rec-label" id="recLabel">正在聽你說英文… 0:00</span>
+        <button class="rec-cancel" id="btnCancelRec" type="button">取消</button>
+        <button class="rec-send" id="btnStopSendRec" type="button">說好了・送出</button>
+      </div>
+
+      <!-- Input Row -->
+      <div class="input-row" id="inputRow">
+        <button class="mic-btn" id="btnMic" type="button" aria-label="按一下說英文" title="直接說英文（有網 AI 聽發音／離線可錄音聽自己）">
+          <span class="mic-icon">🎙️</span>
+        </button>
+        <textarea
+          id="msgInput"
+          class="msg-input"
+          rows="1"
+          placeholder="打簡單英文，夾雜中文也行…"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+        ></textarea>
+        <button class="send-btn" id="btnSend" type="button" aria-label="送出">
+          <span>送出</span>
+        </button>
+      </div>
+      <div class="composer-hint" id="composerHint">
+        <span>💡 聽不懂直接按外師氣泡上的「換簡單說法」；卡住可點上方救命句</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Sheet Overlay Backdrop -->
+  <div class="sheet-backdrop hidden" id="sheetBackdrop"></div>
+
+  <!-- Scenario Picker Sheet -->
+  <section class="sheet hidden" id="sheetScenarios" aria-label="切換練習情境">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <h2>🗂️ 今天想練哪一種生活情境？</h2>
+      <button class="sheet-close" data-close="sheetScenarios">關閉</button>
+    </div>
+    <div class="sheet-body" id="scenarioList"></div>
+  </section>
+
+  <!-- Word Garden Sheet -->
+  <section class="sheet hidden" id="sheetWords" role="dialog" aria-label="單字花園">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <h2>🌱 自然吸收單字花園</h2>
+      <button class="sheet-close" data-close="sheetWords">關閉</button>
+    </div>
+    <div class="sheet-body">
+      <p class="sheet-intro">
+        不需要死背！外師會在對話裡<strong>偷偷把新字混進句子</strong>，你聽過、用過幾次，它就會自動長大。
+      </p>
+      <div class="word-stats" id="wordStats"></div>
+      <div class="word-filter-row" id="wordFilters">
+        <button class="filter-chip active" data-filter="all">全部</button>
+        <button class="filter-chip" data-filter="struggling">曾卡住</button>
+        <button class="filter-chip" data-filter="learning">接觸中</button>
+        <button class="filter-chip" data-filter="mastered">已吸收</button>
+      </div>
+      <div class="word-list" id="wordList"></div>
+    </div>
+  </section>
+
+  <!-- Settings Sheet -->
+  <section class="sheet hidden" id="sheetSettings" aria-label="設定與雙軌連線">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <h2>⚙️ 外師設定與備份</h2>
+      <button class="sheet-close" data-close="sheetSettings">關閉</button>
+    </div>
+    <div class="sheet-body settings-body">
+      <div class="setting-card highlight-card">
+        <div class="setting-title">🔄 無感雙軌連線（AI 即時外師 ↔ 離線守護）</div>
+        <p class="setting-desc">
+          手機有 4G / 5G / Wi-Fi 且下方填入 <strong>Gemini API Key</strong> 時，會自動升級為「<strong>能自由聊天＋直接聽你發音</strong>」的真人級 1 對 1 外師；訊號中斷或超過 6 秒沒回應，系統自動切回離線引擎不中斷！
+        </p>
+        <label class="field-label" for="apiKeyInput">Gemini API Key（只存在你手機本機，安全不外傳）</label>
+        <div class="input-with-btn">
+          <input type="password" id="apiKeyInput" class="text-field" placeholder="貼上 AIza... 金鑰（選填）" autocomplete="off" />
+          <button class="secondary-btn" id="btnTestApi" type="button">測試</button>
+        </div>
+        <label class="field-label" for="modelSelect">AI 模型（預設最快最省錢）</label>
+        <select id="modelSelect" class="text-field">
+          <option value="gemini-2.5-flash">gemini-2.5-flash（推薦：快、支援語音發音批改）</option>
+          <option value="gemini-2.0-flash">gemini-2.0-flash（備援選項）</option>
+        </select>
+        <p class="api-status-line" id="apiStatusLine">尚未設定金鑰 — 目前以離線情境引擎守護學習。</p>
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-title">👩‍🏫 外師風格與語速</div>
+        <label class="field-label" for="tutorNameInput">外師名字</label>
+        <input type="text" id="tutorNameInput" class="text-field" maxlength="16" placeholder="Ares" />
+
+        <label class="field-label" for="tutorStyleSelect">教學個性</label>
+        <select id="tutorStyleSelect" class="text-field">
+          <option value="warm">溫柔慢速（最像菲律賓耐心老師）</option>
+          <option value="cheerful">活潑鼓勵（多稱讚、讓你敢講）</option>
+          <option value="practical">職場實用（多練工作與專案對話）</option>
+        </select>
+
+        <label class="field-label" for="speechRateSelect">外師正常朗讀速度</label>
+        <select id="speechRateSelect" class="text-field">
+          <option value="0.78">慢速清晰（0.78x）</option>
+          <option value="0.88">自然偏慢（0.88x 推薦）</option>
+          <option value="1.0">一般語速（1.0x）</option>
+        </select>
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-title">💾 學習進度備份（防 iPhone 清快取）</div>
+        <p class="setting-desc" id="saveTimeInfo">上次自動存檔：尚未紀錄</p>
+        <div class="btn-grid">
+          <button class="secondary-btn" id="btnManualSave" type="button">立即存檔</button>
+          <button class="secondary-btn" id="btnExportSave" type="button">匯出備份</button>
+          <button class="secondary-btn" id="btnImportSave" type="button">匯入還原</button>
+          <button class="danger-btn" id="btnResetSave" type="button">重置紀錄</button>
+        </div>
+        <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" />
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-title">📱 iPhone 安裝成隨身 App 小提示</div>
+        <p class="setting-desc">
+          將此網頁部署到免費 HTTPS 空間（如 GitHub Pages 或 Cloudflare Pages）後，用 <strong>iPhone Safari</strong> 打開 → 點下方「分享」→「<strong>加入主畫面</strong>」，就能全螢幕開啟、離線不掉進度！
+        </p>
+      </div>
+
+      <button class="primary-btn full-width" id="btnSaveSettings" type="button">儲存設定</button>
+    </div>
+  </section>
+
+  <!-- Self Mirror Modal (for Offline pronunciation playback & AI retry) -->
+  <div class="modal hidden" id="mirrorModal" role="dialog" aria-label="發音跟讀小練習">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>👄 跟著唸一次（不急，慢慢來）</h3>
+        <button class="sheet-close" id="btnCloseMirror">關閉</button>
+      </div>
+      <div class="modal-word" id="mirrorWord">available</div>
+      <div class="modal-tip" id="mirrorTip">嘴型提示載入中…</div>
+      <div class="modal-actions">
+        <button class="secondary-btn" id="btnMirrorPlayModel" type="button">🔊 聽慢速示範</button>
+        <button class="primary-btn" id="btnMirrorRecord" type="button">🎙️ 錄下我的聲音</button>
+      </div>
+      <div class="mirror-playback hidden" id="mirrorPlaybackBox">
+        <button class="secondary-btn full-width" id="btnMirrorPlayMine" type="button">▶️ 聽聽看我自己唸的</button>
+        <p class="mirror-feedback" id="mirrorFeedback">先按「聽慢速示範」再按「聽我自己」，耳朵自己就會聽出差別！</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="./scenarios.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
