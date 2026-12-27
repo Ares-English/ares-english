@@ -1,10 +1,10 @@
-const CACHE_NAME = 'ares-english-tutor-v13';
+const CACHE_NAME = 'ares-english-tutor-v14';
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=13',
-  './scenarios.js?v=13',
-  './app.js?v=13',
+  './styles.css?v=14',
+  './scenarios.js?v=14',
+  './app.js?v=14',
   './manifest.json',
   './icon.svg'
 ];

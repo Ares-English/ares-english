@@ -331,12 +331,14 @@
 
   function voiceScore(v) {
     const name = v.name || '';
+    const uri = v.voiceURI || '';
     let score = 0;
-    if (/Premium/i.test(name)) score += 50;
-    if (/Enhanced/i.test(name)) score += 40;
-    if (/Natural|Neural/i.test(name)) score += 35;
+    if (/Premium/i.test(name) || /premium/i.test(uri)) score += 50;
+    if (/Enhanced/i.test(name) || /enhanced/i.test(uri)) score += 40;
+    if (/Natural|Neural/i.test(name) || /natural|neural/i.test(uri)) score += 35;
     if (PREFERRED_VOICE_RE.test(name)) score += 20;
     if (v.localService) score += 10;
+    if (/compact/i.test(uri)) score -= 5;
     if (NOVELTY_VOICE_RE.test(name)) score -= 100;
     return score;
   }
@@ -344,9 +346,18 @@
   function loadVoices() {
     if (!('speechSynthesis' in window)) return;
     const all = window.speechSynthesis.getVoices() || [];
-    englishVoices = all
+    const sorted = all
       .filter((v) => /^en(-|_)/i.test(v.lang))
       .sort((a, b) => voiceScore(b) - voiceScore(a) || (a.name || '').localeCompare(b.name || ''));
+
+    // Dedupe duplicate entries returned by iOS Safari (same name + lang)
+    const seen = new Set();
+    englishVoices = sorted.filter((v) => {
+      const key = `${(v.name || '').trim().toLowerCase()}|${(v.lang || '').replace('_', '-').toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   if ('speechSynthesis' in window) {
