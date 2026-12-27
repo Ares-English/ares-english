@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=14" />
+  <link rel="stylesheet" href="./styles.css?v=15" />
 </head>
 <body>
   <div class="app-shell">
@@ -220,9 +220,10 @@
         <p class="setting-desc" style="margin:6px 0 6px;font-size:11.5px;">
           💡 有網路時聽過的每一句 AI 真人聲，都會<strong>自動永久存進手機</strong>；下次關掉 App 或飛航離線重溫同一句，一樣是真人聲（0 流量、0 額度）！
         </p>
-        <div class="input-with-btn" style="align-items:center;margin-bottom:8px;">
-          <span class="setting-desc" id="ttsCacheInfoLine" style="margin:0;font-size:11.5px;flex:1;">📦 已存進手機的 AI 離線語音：讀取中…</span>
-          <button class="secondary-btn" id="btnClearTtsCache" type="button" style="padding:6px 10px;font-size:11.5px;">清除快取</button>
+        <div class="input-with-btn" style="align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap;">
+          <span class="setting-desc" id="ttsCacheInfoLine" style="margin:0;font-size:11.5px;flex:1;min-width:150px;">📦 已存進手機的 AI 離線語音：讀取中…</span>
+          <button class="secondary-btn" id="btnPrefetchScenarioTts" type="button" style="padding:6px 10px;font-size:11.5px;">⬇️ 預存內建句</button>
+          <button class="secondary-btn" id="btnClearTtsCache" type="button" style="padding:6px 10px;font-size:11.5px;">清除</button>
         </div>
 
         <label class="field-label" for="voiceSelect">離線備援聲音（斷網或關閉 AI 語音時使用）</label>
@@ -275,7 +276,7 @@
         <div class="setting-title">📱 iPhone 安裝成隨身 App 小提示</div>
         <p class="setting-desc">
           將此網頁部署到免費 HTTPS 空間（如 GitHub Pages 或 Cloudflare Pages）後，用 <strong>iPhone Safari</strong> 打開 → 點下方「分享」→「<strong>加入主畫面</strong>」，就能全螢幕開啟、離線不掉進度！<br/>
-          <span style="opacity:0.75;">目前版本：<strong>v14（離線聲音選單去重清理）</strong></span>
+          <span style="opacity:0.75;">目前版本：<strong>v15（一鍵預存離線真人聲・智慧進階權重）</strong></span>
         </p>
       </div>
 
@@ -303,7 +304,7 @@
     </div>
   </div>
 
-  <script src="./scenarios.js?v=14"></script>
-  <script src="./app.js?v=14"></script>
+  <script src="./scenarios.js?v=15"></script>
+  <script src="./app.js?v=15"></script>
 </body>
 </html>

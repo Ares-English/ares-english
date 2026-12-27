@@ -4,7 +4,7 @@
   const SAVE_KEY = 'ares_english_tutor_save_v1';
   const API_TEXT_TIMEOUT_MS = 7000;
   const API_AUDIO_TIMEOUT_MS = 14000;
-  const LEVELS = ['A1+', 'A2', 'A2+', 'B1-'];
+  const LEVELS = ['A1+', 'A2', 'A2+', 'B1-', 'B1', 'B1+'];
 
   const DEFAULT_SAVE = {
     version: 1,
@@ -107,6 +107,7 @@
     aiVoiceSelect: document.getElementById('aiVoiceSelect'),
     btnPreviewAiVoice: document.getElementById('btnPreviewAiVoice'),
     ttsCacheInfoLine: document.getElementById('ttsCacheInfoLine'),
+    btnPrefetchScenarioTts: document.getElementById('btnPrefetchScenarioTts'),
     btnClearTtsCache: document.getElementById('btnClearTtsCache'),
     voiceSelect: document.getElementById('voiceSelect'),
     btnPreviewVoice: document.getElementById('btnPreviewVoice'),
@@ -1488,10 +1489,25 @@
       practical: 'practical, focused on real adult life and workplace communication'
     };
 
+    const lvlIdx = Number(state.adaptiveLevelIdx) || 0;
+    const masteredCount = Object.values(state.wordMemory).filter((w) => getWordStage(w) === 'mastered').length;
+    const teachingWeight = lvlIdx <= 0
+      ? 'Scaffolding 70% / Stretch 30%: use high-frequency everyday words, simple present/past, and warm yes/no or short-choice follow-up questions.'
+      : lvlIdx <= 2
+        ? 'Scaffolding 45% / Stretch 55%: blend natural daily phrasal verbs, polite connectors (because, actually, maybe), and gentle open-ended "how/why" follow-up questions.'
+        : 'Scaffolding 25% / Stretch 75%: use real adult conversational idioms, richer descriptions, and nudge the learner to share brief reasons, opinions, or short stories (still keeping tutor replies concise 1-2 sentences).';
+    const reviewWeight = struggled.length >= 3
+      ? 'High review priority: gently recycle 1 struggled word in an easy sentence before introducing harder phrasing.'
+      : state.comfortStreak >= 4
+        ? 'Confidence momentum is high: subtly raise question depth by one small step without announcing it.'
+        : 'Balanced pace: keep conversation relaxed and natural.';
+
     return `You are "${state.tutorName || 'Ares'}", a ${styleMap[state.tutorStyle] || styleMap.warm}.
 The learner is a Taiwanese adult who started from zero English, studied 1-on-1 in the Philippines for 6 months, dares to speak simple sentences, and DOES NOT want rote memorization.
-Current learner level: ${level}.
+Current learner level: ${level} (turns: ${state.totalTurns || 0}, smooth streak: ${state.comfortStreak || 0}, mastered words: ${masteredCount}).
 Active topic: ${scenario ? scenario.title : 'Daily conversation'}.
+Adaptive teaching direction weight: ${teachingWeight}
+Session pacing & review weight: ${reviewWeight}
 Stealth i+1 target words to weave naturally (1 word max if it fits naturally): ${stealthTargets.join(', ') || 'none'}.
 Words learner previously struggled with (re-introduce gently in simple context if natural): ${struggled.join(', ') || 'none'}.
 
@@ -2204,6 +2220,61 @@ Return STRICT JSON only (no markdown fences):
     );
   };
   if (el.btnPreviewAiVoice) el.btnPreviewAiVoice.addEventListener('click', previewAiVoice);
+  if (el.btnPrefetchScenarioTts) {
+    let prefetchBusy = false;
+    el.btnPrefetchScenarioTts.addEventListener('click', async () => {
+      if (prefetchBusy) return;
+      if (!(state.apiKey || '').trim()) {
+        showToast('請先填寫上方 Gemini API Key 才能預存 AI 真人語音', 3000);
+        return;
+      }
+      if (navigator.onLine === false) {
+        showToast('目前離線，請連網後再預存內建句子', 2800);
+        return;
+      }
+      const list = window.ARES_SCENARIOS || [];
+      const uniq = new Set();
+      list.forEach((s) => {
+        if (s.opening && s.opening.reply) uniq.add(s.opening.reply);
+        (s.turns || []).forEach((t) => { if (t && t.reply) uniq.add(t.reply); });
+        (s.fallbackTurns || []).forEach((t) => { if (t && t.reply) uniq.add(t.reply); });
+      });
+      const lines = Array.from(uniq);
+      if (!lines.length) return;
+
+      prefetchBusy = true;
+      const origLabel = el.btnPrefetchScenarioTts.textContent;
+      el.btnPrefetchScenarioTts.disabled = true;
+      const voiceName = (el.aiVoiceSelect && el.aiVoiceSelect.value) || state.aiVoiceName || 'Sulafat';
+      const accent = (el.accentSelect && el.accentSelect.value) || state.accent || 'en-US';
+      const rate = Number(el.speechRateSelect && el.speechRateSelect.value) || Number(state.speechRate) || 0.88;
+
+      let done = 0;
+      let failed = 0;
+      try {
+        for (let i = 0; i < lines.length; i++) {
+          el.btnPrefetchScenarioTts.textContent = `⏳ ${i + 1}/${lines.length}`;
+          try {
+            await synthesizeGeminiTts(lines[i], voiceName, accent, rate);
+            done += 1;
+          } catch (_) {
+            failed += 1;
+          }
+        }
+        await refreshTtsCacheInfo();
+        showToast(
+          failed === 0
+            ? `✅ 已把 ${done} 句內建情境存成 ${voiceName} 離線真人聲！`
+            : `已預存 ${done} 句（${failed} 句暫時失敗，可再點一次補齊）`,
+          3600
+        );
+      } finally {
+        prefetchBusy = false;
+        el.btnPrefetchScenarioTts.disabled = false;
+        el.btnPrefetchScenarioTts.textContent = origLabel;
+      }
+    });
+  }
   if (el.btnClearTtsCache) {
     el.btnClearTtsCache.addEventListener('click', async () => {
       if (!confirm('確定要清除存在手機裡的 AI 離線語音快取嗎？（不會刪除你的對話紀錄與單字花園）')) return;
