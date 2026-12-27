@@ -1391,6 +1391,8 @@
     if (!scenario) return;
 
     if (forceFresh) {
+      state.chatHistory = [];
+      if (el.chatArea) el.chatArea.innerHTML = '';
       state.scenarioTurnMap[scenarioId] = 0;
       addSystemNote(`—— 開始練習：${scenario.icon} ${scenario.title} ——`);
     }
@@ -2434,7 +2436,13 @@ Return STRICT JSON only (no markdown fences):
     hydrateSettingsSheet();
     openSheet(el.sheetSettings);
   });
-  el.btnQuickRestart.addEventListener('click', () => startScenario(state.currentScenarioId, true));
+  el.btnQuickRestart.addEventListener('click', () => {
+    if (state.chatHistory.length > 2) {
+      if (!confirm('要清空目前畫面，開始一段全新對話嗎？（API 金鑰、聲音設定、單字花園、離線句庫與程度都會保留）')) return;
+    }
+    startScenario(state.currentScenarioId, true);
+    showToast('✨ 已清空舊對話，開始全新一輪！');
+  });
 
   el.sheetBackdrop.addEventListener('click', closeAllSheets);
   document.querySelectorAll('.sheet-close').forEach((btn) => {
