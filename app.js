@@ -319,10 +319,27 @@
   });
 
   // --- Speech Synthesis (TTS) ---
+  const NOVELTY_VOICE_RE = /Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Fred|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Junior|Kathy|Ralph/i;
+  const PREFERRED_VOICE_RE = /Ava|Zoe|Allison|Samantha|Aaron|Nicky|Daniel|Karen|Moira|Siri|Enhanced|Premium/i;
+
+  function voiceScore(v) {
+    const name = v.name || '';
+    let score = 0;
+    if (/Premium/i.test(name)) score += 50;
+    if (/Enhanced/i.test(name)) score += 40;
+    if (/Natural|Neural/i.test(name)) score += 35;
+    if (PREFERRED_VOICE_RE.test(name)) score += 20;
+    if (v.localService) score += 10;
+    if (NOVELTY_VOICE_RE.test(name)) score -= 100;
+    return score;
+  }
+
   function loadVoices() {
     if (!('speechSynthesis' in window)) return;
     const all = window.speechSynthesis.getVoices() || [];
-    englishVoices = all.filter((v) => /^en(-|_)/i.test(v.lang));
+    englishVoices = all
+      .filter((v) => /^en(-|_)/i.test(v.lang))
+      .sort((a, b) => voiceScore(b) - voiceScore(a) || (a.name || '').localeCompare(b.name || ''));
   }
 
   if ('speechSynthesis' in window) {
@@ -342,11 +359,16 @@
     autoOpt.textContent = '自動推薦最自然的聲音';
     el.voiceSelect.appendChild(autoOpt);
 
+    // Hide novelty/robotic iOS voices unless currently saved by the user
+    const usableVoices = englishVoices.filter(
+      (v) => !NOVELTY_VOICE_RE.test(v.name || '') || v.name === currentChoice
+    );
+
     const langPrefix = targetAccent.split('-')[0].toLowerCase();
-    const matchingAccent = englishVoices.filter((v) =>
+    const matchingAccent = usableVoices.filter((v) =>
       (v.lang || '').replace('_', '-').toLowerCase() === targetAccent.toLowerCase()
     );
-    const otherEnglish = englishVoices.filter((v) =>
+    const otherEnglish = usableVoices.filter((v) =>
       (v.lang || '').toLowerCase().startsWith(langPrefix) && !matchingAccent.includes(v)
     );
 
@@ -383,17 +405,17 @@
     }
 
     const desiredAccent = (accentOverride || state.accent || 'en-US').toLowerCase();
-    const localEn = englishVoices.filter((v) => v.localService);
-    const pool = localEn.length ? localEn : englishVoices;
+    const cleanVoices = englishVoices.filter((v) => !NOVELTY_VOICE_RE.test(v.name || ''));
+    const localEn = cleanVoices.filter((v) => v.localService);
+    const pool = localEn.length ? localEn : (cleanVoices.length ? cleanVoices : englishVoices);
 
     const exactLang = pool.filter((v) => (v.lang || '').replace('_', '-').toLowerCase() === desiredAccent);
     if (exactLang.length) {
-      const favored = exactLang.find((v) => /Samantha|Ava|Allison|Aaron|Nicky|Daniel|Karen|Moira/i.test(v.name));
-      return favored || exactLang[0];
+      return exactLang[0]; // Already sorted by voiceScore descending
     }
 
     const fallbackPreferred = [
-      (v) => (v.lang || '').replace('_', '-') === 'en-US' && /Samantha|Ava|Allison|Aaron|Nicky/i.test(v.name),
+      (v) => (v.lang || '').replace('_', '-') === 'en-US' && PREFERRED_VOICE_RE.test(v.name),
       (v) => (v.lang || '').replace('_', '-') === 'en-US',
       (v) => (v.lang || '').replace('_', '-') === 'en-GB',
       (v) => (v.lang || '').replace('_', '-') === 'en-AU'
@@ -439,9 +461,13 @@
         const accent = (opts && opts.accent) || state.accent || 'en-US';
         const voiceName = (opts && opts.voiceName !== undefined) ? opts.voiceName : state.voiceName;
         const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = accent;
         const voice = pickEnglishVoice(accent, voiceName);
-        if (voice) utter.voice = voice;
+        if (voice) {
+          utter.voice = voice;
+          utter.lang = (voice.lang || accent).replace('_', '-');
+        } else {
+          utter.lang = accent;
+        }
         utter.rate = rateOverride || Number(state.speechRate) || 0.88;
         utter.pitch = 1.0;
         utter.volume = 1.0;
@@ -1697,8 +1723,34 @@ Return STRICT JSON only (no markdown fences):
   el.btnMic.addEventListener('click', () => startChatRecording(false));
   el.btnHandsFree.addEventListener('click', toggleHandsFree);
   el.btnStopHandsFree.addEventListener('click', stopHandsFree);
-  el.accentSelect.addEventListener('change', populateVoiceOptions);
+  const applyAudioSettings = (toastMsg) => {
+    state.accent = el.accentSelect.value || 'en-US';
+    state.voiceName = el.voiceSelect.value || '';
+    state.speechRate = Number(el.speechRateSelect.value) || 0.88;
+    state.autoSpeak = Boolean(el.autoSpeakToggle.checked);
+    state.hfSeconds = Number(el.hfSecondsSelect.value) || 8;
+    persistSave(false);
+    if (toastMsg) showToast(toastMsg, 2000);
+  };
+  el.accentSelect.addEventListener('change', () => {
+    populateVoiceOptions();
+    applyAudioSettings(`✅ 已套用口音：${el.accentSelect.value}`);
+  });
+  el.voiceSelect.addEventListener('change', () => {
+    const label = el.voiceSelect.value || '自動推薦最自然的聲音';
+    applyAudioSettings(`✅ 已套用聲音：${label}`);
+  });
+  el.speechRateSelect.addEventListener('change', () => {
+    applyAudioSettings('✅ 已更新朗讀速度');
+  });
+  el.autoSpeakToggle.addEventListener('change', () => {
+    applyAudioSettings(el.autoSpeakToggle.checked ? '✅ 已開啟自動唸出' : '已關閉自動唸出');
+  });
+  el.hfSecondsSelect.addEventListener('change', () => {
+    applyAudioSettings('✅ 已更新自動聆聽秒數');
+  });
   const previewCurrentVoice = () => {
+    applyAudioSettings();
     const tutorName = (el.tutorNameInput.value || state.tutorName || 'Ares').trim();
     const sample = `Hello! I am ${tutorName}, your English teacher. How was your day today? Let us practice a little together, no rush at all!`;
     playSoftBeep();
